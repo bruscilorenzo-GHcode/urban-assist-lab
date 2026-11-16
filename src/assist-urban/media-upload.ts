@@ -31,6 +31,7 @@ export function guessMediaType(name: string): string {
   if (['mp4', 'mov', 'webm', 'avi', 'mkv', '3gp'].includes(ext)) return 'video/*'
   if (['mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac'].includes(ext)) return 'audio/*'
   if (['txt', 'md', 'csv'].includes(ext)) return 'text/plain'
+  if (ext === 'pdf') return 'application/pdf'
   return 'application/octet-stream'
 }
 
@@ -77,8 +78,9 @@ async function fetchSession(id: string): Promise<UploadSession | null> {
   }
 }
 
-export async function uploadFile(file: File, onProgress?: (pct: number) => void, options: UploadOptions = {}): Promise<UploadResult> {
-  const contentType = file.type || guessMediaType(file.name)
+export async function uploadFile(file: Blob, onProgress?: (pct: number) => void, options: UploadOptions = {}): Promise<UploadResult> {
+  const name = file instanceof File ? file.name : ''
+  const contentType = file.type || guessMediaType(name)
   const check = validateMediaFile(contentType, file.size)
   if (!check.ok) throw new Error(check.error)
 

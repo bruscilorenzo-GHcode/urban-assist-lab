@@ -12,7 +12,9 @@ export function kindOf(contentType: string): MediaKind | null {
   if (contentType.startsWith('image/')) return 'image'
   if (contentType.startsWith('video/')) return 'video'
   if (contentType.startsWith('audio/')) return 'audio'
-  if (contentType.startsWith('text/') || contentType === 'application/json') return 'text'
+  // PDFs are accepted as documents; text extraction is a separate, optional
+  // step and is never assumed.
+  if (contentType.startsWith('text/') || contentType === 'application/json' || contentType === 'application/pdf') return 'text'
   return null
 }
 

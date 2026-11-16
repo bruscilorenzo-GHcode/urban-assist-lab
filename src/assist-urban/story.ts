@@ -26,6 +26,9 @@ export interface StoryInput {
   lang?: string
   lat?: number | null
   lon?: number | null
+  /** A pre-computed anonymised deg-grid cell. Used by clients that must keep
+   *  exact coordinates on the device (e.g. EXIF-derived geolocation). */
+  geo_index?: { index: string, res: number }
   /** The Dramaturgical Zone (campaign) the story belongs to. */
   dz?: string | null
   /** Group these media as a comparison of different timelines. */
@@ -110,6 +113,8 @@ export async function publishStory(noteRaw: unknown, consentRaw: unknown): Promi
   if (decision.geoModeDispatch === 'grid' && hasCoords) {
     const ob = obfuscatePoint(note.lat!, note.lon!, consent.geo_resolution ?? 8)
     geo = { index: ob.index, res: consent.geo_resolution ?? 8 }
+  } else if ((consent.geo_mode === 'grid' || consent.geo_mode === 'exact') && note.geo_index) {
+    geo = validGeoIndex(note.geo_index)
   }
 
   const story: PublishedStory = {
@@ -135,4 +140,16 @@ function randomHex(n: number): string {
   const b = new Uint8Array(n)
   crypto.getRandomValues(b)
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
+/** Accept only a canonical deg-grid cell produced by `obfuscatePoint`; the
+ *  resolution is taken from the index itself so the two cannot disagree. */
+function validGeoIndex(raw: { index?: unknown, res?: unknown }): { index: string, res: number } | null {
+  if (!raw || typeof raw.index !== 'string') return null
+  const match = raw.index.match(/^gr_r([5-9])_(-?\d{1,3}\.\d{4})_(-?\d{1,3}\.\d{4})$/)
+  if (!match) return null
+  const lat = Number(match[2])
+  const lon = Number(match[3])
+  if (Math.abs(lat) > 90.01 || Math.abs(lon) > 180.01) return null
+  return { index: raw.index, res: Number(match[1]) }
 }
