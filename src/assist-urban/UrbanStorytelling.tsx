@@ -19,10 +19,41 @@ import { MEDIA_TOTAL_BUDGET, guessMediaType, totalSize, uploadFile, validateBudg
 import { loadUiLang, storeUiLang, STR, type Strings, type UiLang } from './i18n'
 import { loadMyStories, saveMyStories, type MyStories } from './my-stories'
 import { loadZoneTokens, saveZoneTokens, type ZoneTokens } from './my-zones'
-import { geocodePlace, geocodePlaceInCity } from './geocode'
+import { geocodePlace, geocodePlaceInCity, reverseGeocode } from './geocode'
+import { nearestActiveZone } from './nearest-zone'
+import { spreadMarkerPoints } from './marker-layout'
+import { isBilingualZone, placeLabelForLang, placesForZone, type MapLang } from './map-places'
+import {
+  bboxCenterZoom,
+  closeOrthogonalRing,
+  geometryToLatLngs,
+  latLngsToGeometry,
+  orthogonalPoint,
+  polygonAreaKm2,
+  rectangleRing,
+  snapPoint,
+  validateZoneRing,
+  type LatLng,
+  type ZonePolygonGeometry,
+} from './zone-geometry'
+import {
+  MAX_STORY_THEMES,
+  findSuggestedTheme,
+  normalizeStoryTheme,
+  suggestedThemesForZone,
+  themeLabel,
+  type SuggestedTheme,
+} from './story-themes'
 import type { City } from './cities'
 import StatePanel from './state-panel'
 import ProjectPanel from './project-panel'
+import DocxImportPanel from './DocxImportPanel'
+import StoryDetailDialog from './StoryDetailDialog'
+import WhitepaperSection from './WhitepaperSection'
+import ArchiveView from './ArchiveView'
+import ReasoningPanel from './ReasoningPanel'
+import { conicRing, loadImagePalette, type StoryPalette } from './dominant-color'
+import { storyFabricPalette } from './filament-palette'
 import { FabricOverlay, type FabricPick } from './fabric-overlay'
 import { cacheState, fetchState, loadCachedState, type StateBundle } from './state-client'
 import { cacheStories, isPublishedStory, loadCachedStories } from './story-cache'
@@ -37,9 +68,7 @@ import {
   clearQueue,
   deleteQueueItem,
   listQueue,
-  loadDraft,
   makeQueueId,
-  saveDraft,
   saveQueueItem,
   type QueueItem,
   type QueueStatus,
@@ -93,7 +122,7 @@ function defaultFabricConfig(reducedMotion: boolean): FabricConfig {
       place: true,
       cooccurrence: true,
       topic: true,
-      semantic: false,
+      semantic: true,
       author_community: true,
     },
     reducedMotion,
@@ -151,14 +180,6 @@ function browserStorage(): Storage | null {
   }
 }
 
-function MediaThumb({ media, alt }: { media: PublishedStory['media'][number]; alt: string }) {
-  const src = `/api/media?id=${media.id}`
-  if (media.kind === 'image') return <img src={src} alt={alt} loading="lazy" />
-  if (media.kind === 'video') return <video src={src} controls preload="metadata" />
-  if (media.kind === 'audio') return <audio src={src} controls preload="metadata" />
-  return <a className="au-wall-id" href={src} target="_blank" rel="noreferrer">text ↗</a>
-}
-
 
 const MEDIA_SYMBOLS: Record<string, string> = {
   image: '<circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2.4M12 18.1v2.4M3.5 12h2.4M18.1 12h2.4M6 6l1.7 1.7M16.3 16.3L18 18M18 6l-1.7 1.7M7.7 16.3L6 18"/>',
@@ -168,11 +189,38 @@ const MEDIA_SYMBOLS: Record<string, string> = {
   mixed: '<rect x="4.5" y="7" width="12" height="12" rx="2"/><path d="M8 7V4.5h11.5V16"/>',
 }
 
-function storyIcon(kind: string, color: string): L.DivIcon {
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character] ?? character)
+}
+
+function storyIcon(story: PublishedStory, palette: StoryPalette | undefined, mapLang: MapLang): L.DivIcon {
+  const image = story.media.find((media) => media.kind === 'image')
+  const place = placeLabelForLang(story.area, mapLang)
+  const label = escapeHtml(place || story.text.split('\n')[0]?.slice(0, 90) || 'story')
+  if (image) {
+    const fallback = ARC_COLORS.image
+    const ring = palette && palette.palette.length > 0 ? conicRing(palette.palette) : (palette?.dominant ?? fallback)
+    const dominant = palette?.dominant ?? fallback
+    return L.divIcon({
+      className: 'au-story-icon au-story-icon-photo',
+      html: `<span class="au-story-icon-thumb" style="--ring:${ring};--dominant:${dominant}" title="${label}" aria-label="${label}"><img src="/api/media?id=${image.id}" alt=""></span>`,
+      iconSize: [46, 46],
+      iconAnchor: [23, 23],
+    })
+  }
+  const kinds = new Set(story.media.map((entry) => entry.kind))
+  const kind = kinds.size > 1 ? 'mixed' : (story.media[0]?.kind ?? 'text')
+  const color = ARC_COLORS[kind] ?? ARC_COLORS[story.media[0]?.kind ?? 'text'] ?? '#e66c52'
   const symbol = MEDIA_SYMBOLS[kind] ?? MEDIA_SYMBOLS.text
   return L.divIcon({
     className: 'au-story-icon',
-    html: `<span class="au-story-icon-badge" style="--pin:${color}"><svg viewBox="0 0 24 24" aria-hidden="true">${symbol}</svg></span>`,
+    html: `<span class="au-story-icon-badge" style="--pin:${color}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${symbol}</svg></span>`,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
   })
@@ -244,7 +292,7 @@ export default function UrbanStorytelling() {
     return [...names].sort((a, b) => a.localeCompare(b))
   }, [cities, zones])
 
-  const [point, setPoint] = useState<[number, number]>(zone.center)
+  const [point, setPoint] = useState<[number, number] | null>(null)
   const [currentLocation, setCurrentLocation] = useState<[number, number] | null>(null)
   const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null)
   const [locating, setLocating] = useState(false)
@@ -252,6 +300,48 @@ export default function UrbanStorytelling() {
   const [follow, setFollow] = useState(false)
   const [text, setText] = useState('')
   const [lang, setLang] = useState<string>(ui)
+  const [area, setArea] = useState('')
+  const [storyThemes, setStoryThemes] = useState<string[]>([])
+  const [themeInput, setThemeInput] = useState('')
+  const [areaError, setAreaError] = useState<string | null>(null)
+  const [mapLang, setMapLang] = useState<MapLang>(() => {
+    if (typeof window === 'undefined') return 'both'
+    try {
+      const stored = window.localStorage.getItem('assist-urban.map-lang.v1')
+      return stored === 'en' || stored === 'ar' || stored === 'both' ? stored : 'both'
+    } catch { return 'both' }
+  })
+  const [curatorToken, setCuratorToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return ''
+    try { return window.localStorage.getItem('assist-urban.curator-token.v1') ?? '' } catch { return '' }
+  })
+  const [curatorInput, setCuratorInput] = useState('')
+  const [curatorVerified, setCuratorVerified] = useState(false)
+  const [curatorChecking, setCuratorChecking] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false
+    try { return Boolean(window.localStorage.getItem('assist-urban.curator-token.v1')) } catch { return false }
+  })
+  const [curatorError, setCuratorError] = useState<string | null>(null)
+  const [curatorOpen, setCuratorOpen] = useState(false)
+  const curatorInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingPilotRef = useRef(false)
+  const isCurator = curatorVerified && curatorToken.trim().length > 0
+  const isCuratorRef = useRef(false)
+  useEffect(() => { isCuratorRef.current = isCurator }, [isCurator])
+  const [drawMode, setDrawMode] = useState<'off' | 'rect' | 'poly'>('off')
+  const [drawVertices, setDrawVertices] = useState<LatLng[]>([])
+  const [drawHover, setDrawHover] = useState<LatLng | null>(null)
+  const [drawRectStart, setDrawRectStart] = useState<LatLng | null>(null)
+  const [drawError, setDrawError] = useState<string | null>(null)
+  const [zoneGeometry, setZoneGeometry] = useState<ZonePolygonGeometry | null>(null)
+  const [zoneThemes, setZoneThemes] = useState<string[]>([])
+  const [zoneThemeInput, setZoneThemeInput] = useState('')
+  const [zoneColor, setZoneColor] = useState('#1d6f6a')
+  const drawLayerRef = useRef<L.LayerGroup | null>(null)
+  const activeGeometryLayerRef = useRef<L.LayerGroup | null>(null)
+  const drawModeRef = useRef<'off' | 'rect' | 'poly'>('off')
+  useEffect(() => { drawModeRef.current = drawMode }, [drawMode])
+  const skipDraftRestoreRef = useRef(false)
   const [geoMode, setGeoMode] = useState<'grid' | 'none'>('grid')
   const [pendingMedia, setPendingMedia] = useState<PendingMedia[]>([])
   const [comparative, setComparative] = useState(false)
@@ -260,6 +350,12 @@ export default function UrbanStorytelling() {
   const [error, setError] = useState<string | null>(null)
   const [stories, setStories] = useState<PublishedStory[]>([])
   const [selected, setSelected] = useState<string | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState<boolean>(() => (
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'archive'
+  ))
+  const [storyPalettes, setStoryPalettes] = useState<Record<string, StoryPalette>>({})
+  const paletteRequestedRef = useRef<Set<string>>(new Set())
   const [myStories, setMyStories] = useState<MyStories>(() => loadMyStories(storage))
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [query, setQuery] = useState<Query>(() => readUrlParams().query)
@@ -280,23 +376,128 @@ export default function UrbanStorytelling() {
   const [draftNotice, setDraftNotice] = useState<string | null>(null)
   const [storyVersion, setStoryVersion] = useState(0)
   const overlayRef = useRef<FabricOverlay | null>(null)
+  const tileLayerRef = useRef<L.TileLayer | null>(null)
+  const placeLabelLayerRef = useRef<L.LayerGroup | null>(null)
   const appliedPackRef = useRef('')
   const appliedDefaultRef = useRef<Set<string>>(new Set())
   const draftZoneRef = useRef<string | null>(null)
   const initialFabricRef = useRef(readUrlParams().fabric)
   const t = STR[ui]
 
+  useEffect(() => {
+    const stored = curatorToken.trim()
+    if (!stored) { setCuratorChecking(false); setCuratorVerified(false); return }
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await fetch('/api/curator', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: stored }),
+        })
+        if (cancelled) return
+        if (res.ok) {
+          setCuratorVerified(true)
+          setCuratorError(null)
+        } else {
+          setCuratorVerified(false)
+          setCuratorToken('')
+          try { window.localStorage.removeItem('assist-urban.curator-token.v1') } catch { /* ignore */ }
+        }
+      } catch {
+        if (!cancelled) setCuratorVerified(false)
+      } finally {
+        if (!cancelled) setCuratorChecking(false)
+      }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (curatorChecking) return
+    if (!isCurator && pilotMode) {
+      setPilotMode(false)
+      savePilotMode(false, storage)
+      setEditorOpen(false)
+      setCityEditorOpen(false)
+      setDrawMode('off')
+      setDrawVertices([])
+      setDrawHover(null)
+      setDrawRectStart(null)
+      setDrawError(null)
+    }
+  }, [curatorChecking, isCurator, pilotMode, storage])
+
+  const promptCurator = useCallback((pendingPilot: boolean) => {
+    pendingPilotRef.current = pendingPilot
+    setCuratorOpen(true)
+    setCuratorError(t.curatorNeededPilot)
+    window.setTimeout(() => {
+      document.querySelector('[data-testid="curator-box"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      curatorInputRef.current?.focus()
+    }, 80)
+  }, [t.curatorNeededPilot])
+
+  const enableCurator = useCallback(async () => {
+    const value = curatorInput.trim()
+    if (!value) return
+    setCuratorError(null)
+    try {
+      const res = await fetch('/api/curator', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: value }),
+      })
+      if (!res.ok) {
+        setCuratorError(res.status === 403 ? t.curatorWrong : t.curatorNeededPilot)
+        return
+      }
+      setCuratorToken(value)
+      setCuratorVerified(true)
+      try { window.localStorage.setItem('assist-urban.curator-token.v1', value) } catch { /* ignore */ }
+      setCuratorInput('')
+      if (pendingPilotRef.current) {
+        pendingPilotRef.current = false
+        setPilotMode(true)
+        savePilotMode(true, storage)
+      }
+    } catch {
+      setCuratorError(t.curatorWrong)
+    }
+  }, [curatorInput, storage, t.curatorNeededPilot, t.curatorWrong])
+
+  const disableCurator = useCallback(() => {
+    setCuratorToken('')
+    setCuratorVerified(false)
+    setCuratorError(null)
+    setCuratorOpen(false)
+    pendingPilotRef.current = false
+    try { window.localStorage.removeItem('assist-urban.curator-token.v1') } catch { /* ignore */ }
+    setPilotMode(false)
+    savePilotMode(false, storage)
+    setEditorOpen(false)
+    setCityEditorOpen(false)
+    setDrawMode('off')
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
+  }, [storage])
+
   const focusZone = useCallback((next: DramaturgicalZone) => {
     setZoneId(next.id)
     saveActiveZoneId(next.id, storage)
-    setPoint(next.center)
+    setPoint(null)
     setSelected(null)
-    mapRef.current?.setView(next.center, next.zoom)
-    if (next.presets.length) {
-      setText(next.presets[0]!.text)
-      setLang(next.presets[0]!.lang)
-    } else {
-      setText('')
+    setDetailOpen(false)
+    const map = mapRef.current
+    if (map) {
+      map.invalidateSize()
+      const ring = next.geometry ? geometryToLatLngs(next.geometry) : []
+      if (ring.length >= 3) map.fitBounds(L.latLngBounds(ring), { padding: [24, 24] })
+      else map.setView(next.center, next.zoom)
+      window.requestAnimationFrame(() => map.invalidateSize())
     }
   }, [storage])
 
@@ -306,13 +507,17 @@ export default function UrbanStorytelling() {
   }, [storage])
 
   const togglePilot = useCallback(() => {
+    if (!isCurator) {
+      promptCurator(true)
+      return
+    }
     setPilotMode((on) => {
       const next = !on
       savePilotMode(next, storage)
       if (!next) { setEditorOpen(false); setZoneError(null) }
       return next
     })
-  }, [storage])
+  }, [isCurator, promptCurator, storage])
 
   const switchZone = useCallback((id: string) => {
     const next = zones.find((candidate) => candidate.id === id)
@@ -445,10 +650,16 @@ export default function UrbanStorytelling() {
         setZoneTokens(loadZoneTokens(storage))
 
         const merged = mergeZones(combined)
+        const activeZones = merged.filter((candidate) => candidate.status === 'active')
+        const urlDz = readUrlParams().dz
+        const urlTarget = urlDz ? activeZones.find((candidate) => candidate.id === urlDz) : undefined
         const savedId = loadActiveZoneId(storage, merged)
-        const target = activeMigrated
-          ?? (savedId ? merged.find((candidate) => candidate.id === savedId) : undefined)
-          ?? merged.find((candidate) => candidate.id === zoneIdRef.current)
+        const migratedZone = activeMigrated && activeMigrated.status === 'active' ? activeMigrated : undefined
+        const target = urlTarget
+          ?? migratedZone
+          ?? (savedId ? activeZones.find((candidate) => candidate.id === savedId) : undefined)
+          ?? activeZones.find((candidate) => candidate.id === zoneIdRef.current)
+          ?? activeZones[0]
         if (target) focusZone(target)
       } catch {
         // Offline: keep the legacy local zones and retry after a reload.
@@ -501,25 +712,130 @@ export default function UrbanStorytelling() {
 
   useEffect(() => {
     if (!mapDiv.current || mapRef.current) return
-    const map = L.map(mapDiv.current, { center: zone.center, zoom: zone.zoom })
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-    }).addTo(map)
+    const map = L.map(mapDiv.current, { center: zone.center, zoom: zone.zoom, doubleClickZoom: false })
+    if (!map.getPane('auPlaceLabels')) {
+      const pane = map.createPane('auPlaceLabels')
+      pane.style.zIndex = '450'
+      pane.style.pointerEvents = 'none'
+    }
+    if (!map.getPane('auDrawPane')) {
+      const pane = map.createPane('auDrawPane')
+      pane.style.zIndex = '650'
+      pane.style.pointerEvents = 'none'
+    }
     storyLayer.current = L.layerGroup().addTo(map)
-    map.on('click', (e: L.LeafletMouseEvent) => setPoint([e.latlng.lat, e.latlng.lng]))
+    map.on('dblclick', (e: L.LeafletMouseEvent) => {
+      if (drawModeRef.current !== 'off') return
+      if (!isCuratorRef.current) return
+      const clickPoint = map.latLngToContainerPoint(e.latlng)
+      setPoint((previous) => {
+        if (previous) {
+          const previousPoint = map.latLngToContainerPoint(previous)
+          if (Math.hypot(previousPoint.x - clickPoint.x, previousPoint.y - clickPoint.y) <= 30) return null
+        }
+        return [e.latlng.lat, e.latlng.lng]
+      })
+    })
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => map.invalidateSize()) : null
+    observer?.observe(mapDiv.current)
+    window.requestAnimationFrame(() => map.invalidateSize())
     mapRef.current = map
-    return () => { map.remove(); mapRef.current = null; storyLayer.current = null }
+    return () => { observer?.disconnect(); map.remove(); mapRef.current = null; storyLayer.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
+    map.invalidateSize()
+    const ring = zone.geometry ? geometryToLatLngs(zone.geometry) : []
+    if (ring.length >= 3) map.fitBounds(L.latLngBounds(ring), { padding: [24, 24] })
+    else map.setView(zone.center, zone.zoom)
+  }, [zone.id, zone.center[0], zone.center[1], zone.zoom, zone.geometry])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    tileLayerRef.current?.remove()
+    const bilingualBase = isBilingualZone(zone)
+    const layer = L.tileLayer(
+      bilingualBase
+        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'
+        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      {
+        maxZoom: 19,
+        ...(bilingualBase ? { maxNativeZoom: 16 } : {}),
+        attribution: bilingualBase
+          ? 'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      },
+    ).addTo(map)
+    layer.bringToBack()
+    tileLayerRef.current = layer
+  }, [zone.id, zone.city])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const layer = L.layerGroup().addTo(map)
+    placeLabelLayerRef.current = layer
+    const render = () => {
+      layer.clearLayers()
+      if (!isBilingualZone(zone)) return
+      const zoom = map.getZoom()
+      const size = map.getSize()
+      const center = map.getSize().divideBy(2)
+      const candidates = placesForZone(zone)
+        .filter((place) => zoom >= (place.rank === 1 ? 11 : 13))
+        .map((place) => ({
+          ...place,
+          point: map.latLngToContainerPoint([place.lat, place.lng]),
+        }))
+        .filter((place) => place.point.x > -60 && place.point.y > -40 && place.point.x < size.x + 60 && place.point.y < size.y + 40)
+        .sort((a, b) => a.rank - b.rank || a.point.distanceTo(center) - b.point.distanceTo(center))
+      const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
+      for (const place of candidates) {
+        const shownEn = mapLang === 'en' || mapLang === 'both' ? place.en : ''
+        const shownAr = mapLang === 'ar' || mapLang === 'both' ? place.ar : ''
+        const width = Math.max(shownEn.length * 6.4, shownAr.length * 6.4) + 14
+        const height = mapLang === 'both' ? 34 : 20
+        const x1 = place.point.x - width / 2
+        const x2 = place.point.x + width / 2
+        const y1 = place.point.y - height
+        const y2 = place.point.y
+        if (placed.some((rect) => x1 < rect.x2 && x2 > rect.x1 && y1 < rect.y2 && y2 > rect.y1)) continue
+        placed.push({ x1, y1, x2, y2 })
+        const html = `<div class="au-place-label-inner">${shownEn ? `<span class="en">${escapeHtml(shownEn)}</span>` : ''}${shownAr ? `<span class="ar" lang="ar" dir="rtl">${escapeHtml(shownAr)}</span>` : ''}<span class="au-place-dot"></span></div>`
+        L.marker([place.lat, place.lng], {
+          icon: L.divIcon({ className: 'au-place-label', html, iconSize: [0, 0], iconAnchor: [0, 0] }),
+          interactive: false,
+          keyboard: false,
+          pane: 'auPlaceLabels',
+        }).addTo(layer)
+      }
+    }
+    render()
+    map.on('zoomend', render)
+    map.on('moveend', render)
+    return () => {
+      map.off('zoomend', render)
+      map.off('moveend', render)
+      layer.remove()
+      if (placeLabelLayerRef.current === layer) placeLabelLayerRef.current = null
+    }
+  }, [zone.id, zone.city, mapLang])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
     pinRef.current?.remove()
-    pinRef.current = L.circleMarker(point, {
-      radius: 9, color: '#ffffff', weight: 2, fillColor: '#1d6f6a', fillOpacity: 0.9,
-    }).addTo(map).bindTooltip(t.mapHint)
+    pinRef.current = null
+    if (!point) return
+    const marker = L.circleMarker(point, {
+      radius: 10, color: '#ffffff', weight: 2, fillColor: '#1d6f6a', fillOpacity: 0.9,
+      interactive: false,
+    }).addTo(map)
+    pinRef.current = marker
   }, [point, t])
 
   useEffect(() => {
@@ -547,6 +863,44 @@ export default function UrbanStorytelling() {
     () => stories.filter((story) => story.dz === zone.id),
     [stories, zone.id],
   )
+
+  const storyFabricColors = useMemo(() => {
+    const colors: Record<string, string[]> = {}
+    for (const story of zoneStories) {
+      const image = story.media.find((media) => media.kind === 'image')
+      const imagePalette = image ? storyPalettes[image.id]?.palette : undefined
+      colors[story.id] = storyFabricPalette(imagePalette, story.media.map((media) => media.kind))
+    }
+    return colors
+  }, [storyPalettes, zoneStories])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    let cancelled = false
+    const pending: string[] = []
+    for (const story of zoneStories) {
+      for (const media of story.media) {
+        if (media.kind !== 'image') continue
+        if (paletteRequestedRef.current.has(media.id)) continue
+        paletteRequestedRef.current.add(media.id)
+        pending.push(media.id)
+      }
+    }
+    if (pending.length === 0) return
+    void (async () => {
+      for (const id of pending) {
+        const palette = await loadImagePalette(`/api/media?id=${id}`)
+        if (cancelled) {
+          paletteRequestedRef.current.delete(id)
+          continue
+        }
+        if (palette) {
+          setStoryPalettes((prev) => (prev[id] ? prev : { ...prev, [id]: palette }))
+        }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [zoneStories])
 
   // Load the persisted wall of the active DZ. On a static-only deploy (or
   // offline) the fetch fails quietly and the in-session wall still works.
@@ -582,17 +936,173 @@ export default function UrbanStorytelling() {
 
   useEffect(() => {
     const layer = storyLayer.current
-    if (!layer) return
-    layer.clearLayers()
-    for (const story of zoneStories) {
-      const kinds = new Set(story.media.map((entry) => entry.kind))
-      const kind = kinds.size > 1 ? 'mixed' : (story.media[0]?.kind ?? 'text')
-      const color = ARC_COLORS[kind] ?? ARC_COLORS[story.media[0]?.kind ?? 'text'] ?? '#e66c52'
-      L.marker(storyPoint(story, zone.center), { icon: storyIcon(kind, color), title: kind })
-        .addTo(layer)
-        .on('click', () => setSelected(story.id))
+    const map = mapRef.current
+    if (!layer || !map) return
+    const renderMarkers = () => {
+      layer.clearLayers()
+      if (zoneStories.length === 0) return
+      const raw = zoneStories.map((story) => {
+        const latlng = storyPoint(story, zone.center)
+        const projected = map.latLngToContainerPoint(latlng)
+        return { id: story.id, x: projected.x, y: projected.y, latlng }
+      })
+      const spread = spreadMarkerPoints(raw.map((item) => ({ id: item.id, x: item.x, y: item.y })), 48)
+      for (let index = 0; index < zoneStories.length; index += 1) {
+        const story = zoneStories[index]!
+        const item = raw[index]!
+        const pos = spread[index]!
+        const latlng = (Math.abs(pos.x - item.x) < 0.5 && Math.abs(pos.y - item.y) < 0.5)
+          ? item.latlng
+          : map.containerPointToLatLng([pos.x, pos.y])
+        const image = story.media.find((entry) => entry.kind === 'image')
+        const palette = image ? storyPalettes[image.id] : undefined
+        L.marker(latlng, { icon: storyIcon(story, palette, mapLang) })
+          .addTo(layer)
+          .on('click', () => {
+            setSelected(story.id)
+            setDetailOpen(true)
+          })
+      }
     }
-  }, [zoneStories, zone.center])
+    renderMarkers()
+    map.on('zoomend', renderMarkers)
+    map.on('resize', renderMarkers)
+    return () => {
+      map.off('zoomend', renderMarkers)
+      map.off('resize', renderMarkers)
+    }
+  }, [zoneStories, zone.center, storyPalettes, mapLang])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    const layer = storyLayer.current
+    if (drawMode !== 'off') {
+      layer?.remove()
+      map.getContainer().classList.add('au-drawing')
+    } else {
+      layer?.addTo(map)
+      map.getContainer().classList.remove('au-drawing')
+    }
+  }, [drawMode])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || drawMode === 'off') return
+    const handleClick = (event: L.LeafletMouseEvent) => {
+      const raw: LatLng = [event.latlng.lat, event.latlng.lng]
+      if (drawMode === 'rect') {
+        if (!drawRectStart) {
+          const start = snapPoint(raw)
+          setDrawRectStart(start)
+          setDrawVertices([start])
+          setDrawHover(start)
+          setDrawError(null)
+        } else {
+          const corners = rectangleRing(drawRectStart, raw)
+          if (corners.length !== 4) { setDrawError(t.zoneDrawRectHint); return }
+          const ring = closeOrthogonalRing(corners)
+          if (!ring || validateZoneRing(ring)) { setDrawError(t.zoneDrawInvalid); return }
+          setZoneGeometry(latLngsToGeometry(ring))
+          setDrawMode('off')
+          setDrawVertices([])
+          setDrawHover(null)
+          setDrawRectStart(null)
+          setDrawError(null)
+        }
+        return
+      }
+      setDrawError(null)
+      if (drawVertices.length === 0) {
+        const start = snapPoint(raw)
+        setDrawVertices([start])
+        setDrawHover(start)
+        return
+      }
+      const previous = drawVertices[drawVertices.length - 1]!
+      const candidate = orthogonalPoint(previous, raw)
+      if (Math.abs(candidate[0] - previous[0]) < 1e-9 && Math.abs(candidate[1] - previous[1]) < 1e-9) return
+      setDrawVertices([...drawVertices, candidate])
+      setDrawHover(candidate)
+    }
+    const handleMove = (event: L.LeafletMouseEvent) => {
+      const raw: LatLng = [event.latlng.lat, event.latlng.lng]
+      if (drawMode === 'rect') { setDrawHover(snapPoint(raw)); return }
+      if (drawVertices.length === 0) { setDrawHover(snapPoint(raw)); return }
+      setDrawHover(orthogonalPoint(drawVertices[drawVertices.length - 1]!, raw))
+    }
+    map.on('click', handleClick)
+    map.on('mousemove', handleMove)
+    return () => {
+      map.off('click', handleClick)
+      map.off('mousemove', handleMove)
+    }
+  }, [drawMode, drawRectStart, drawVertices, t.zoneDrawInvalid, t.zoneDrawRectHint])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    drawLayerRef.current?.remove()
+    const layer = L.layerGroup().addTo(map)
+    drawLayerRef.current = layer
+    const drawStyle = { smoothFactor: 0, color: zoneColor, weight: 3, fillColor: zoneColor, fillOpacity: 0.12, interactive: false, pane: 'auDrawPane' as const }
+    const drawVertex = (vertex: LatLng, first = false) => {
+      L.circleMarker(vertex, {
+        radius: first ? 7 : 6,
+        color: '#ffffff',
+        weight: 2,
+        fillColor: first ? '#d9a441' : zoneColor,
+        fillOpacity: 1,
+        interactive: false,
+        pane: 'auDrawPane',
+      }).addTo(layer)
+    }
+    if (drawMode === 'off') {
+      if (zoneGeometry) {
+        const ring = geometryToLatLngs(zoneGeometry)
+        if (ring.length >= 3) L.polygon(ring, { ...drawStyle, weight: 2, fillOpacity: 0.08, dashArray: '5 4' }).addTo(layer)
+      }
+      return () => { layer.remove() }
+    }
+    if (drawMode === 'rect' && drawRectStart && drawHover) {
+      const ring = rectangleRing(drawRectStart, drawHover)
+      if (ring.length === 4) {
+        L.polygon(ring, { ...drawStyle, dashArray: '6 4' }).addTo(layer)
+        ring.forEach((vertex) => drawVertex(vertex))
+      }
+    }
+    if (drawMode === 'poly' && drawVertices.length > 0) {
+      const line = [...drawVertices, ...(drawHover ? [drawHover] : [])]
+      if (line.length >= 2) L.polyline(line, { ...drawStyle, dashArray: '6 4' }).addTo(layer)
+      if (line.length >= 3) L.polygon(line, { ...drawStyle, fillOpacity: 0.08, dashArray: '6 4' }).addTo(layer)
+      drawVertices.forEach((vertex, index) => drawVertex(vertex, index === 0))
+      if (drawHover && (drawVertices.length === 0 || Math.abs(drawHover[0] - drawVertices[drawVertices.length - 1]![0]) > 1e-9 || Math.abs(drawHover[1] - drawVertices[drawVertices.length - 1]![1]) > 1e-9)) {
+        L.circleMarker(drawHover, { radius: 4, color: '#1d6f6a', weight: 1, fillColor: '#ffffff', fillOpacity: 0.9, interactive: false, pane: 'auDrawPane' }).addTo(layer)
+      }
+    } else if (drawMode === 'poly' && drawHover) {
+      L.circleMarker(drawHover, { radius: 4, color: '#1d6f6a', weight: 1, fillColor: '#ffffff', fillOpacity: 0.9, interactive: false, pane: 'auDrawPane' }).addTo(layer)
+    }
+    return () => { layer.remove() }
+  }, [drawMode, drawVertices, drawHover, drawRectStart, zoneGeometry, zoneColor])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    activeGeometryLayerRef.current?.remove()
+    const layer = L.layerGroup().addTo(map)
+    activeGeometryLayerRef.current = layer
+    if (zone.geometry) {
+      const ring = geometryToLatLngs(zone.geometry)
+      const stroke = zone.color ?? '#1d6f6a'
+      if (ring.length >= 3) {
+        L.polygon(ring, { smoothFactor: 0, color: stroke, weight: 3, fillColor: stroke, fillOpacity: 0.12, interactive: false }).addTo(layer)
+      }
+    }
+    return () => {
+      layer.remove()
+      if (activeGeometryLayerRef.current === layer) activeGeometryLayerRef.current = null
+    }
+  }, [zone.id, zone.geometry, zone.color])
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine)
@@ -637,6 +1147,14 @@ export default function UrbanStorytelling() {
   useEffect(() => {
     overlayRef.current?.setState(bundle?.state ?? null)
   }, [bundle])
+
+  useEffect(() => {
+    overlayRef.current?.setStoryColors(storyFabricColors)
+  }, [storyFabricColors])
+
+  useEffect(() => {
+    overlayRef.current?.setMapLanguage(mapLang)
+  }, [mapLang])
 
   const queryKey = JSON.stringify(query)
   const packOverrideKey = packOverride ? JSON.stringify(packOverride) : ''
@@ -745,27 +1263,17 @@ export default function UrbanStorytelling() {
   }, [pmMode])
 
   useEffect(() => {
-    const draft = loadDraft(storage, zone.id)
     draftZoneRef.current = zone.id
-    if (!draft || !draft.text.trim()) return
-    setText(draft.text)
-    setLang(draft.lang)
-    setComparative(draft.comparative)
-    setGeoMode(draft.geoMode)
-    if (draft.point) setPoint(draft.point)
-    if (draft.text.trim()) {
-      setDraftNotice(t.draftRestored)
-      window.setTimeout(() => setDraftNotice(null), 4000)
-    }
-  }, [zone.id, storage, t.draftRestored])
-
-  useEffect(() => {
-    if (draftZoneRef.current !== zone.id) return
-    const timer = window.setTimeout(() => {
-      saveDraft(storage, zone.id, { text, lang, comparative, geoMode, point })
-    }, 500)
-    return () => window.clearTimeout(timer)
-  }, [text, lang, comparative, geoMode, point, zone.id, storage])
+    skipDraftRestoreRef.current = false
+    clearDraft(storage, zone.id)
+    setText('')
+    setLang(ui)
+    setArea('')
+    setStoryThemes([])
+    setThemeInput('')
+    setAreaError(null)
+    setDraftNotice(null)
+  }, [zone.id, storage])
 
   useEffect(() => {
     let cancelled = false
@@ -806,9 +1314,12 @@ export default function UrbanStorytelling() {
       },
       year,
     })
-    const next = `${window.location.pathname}${search}`
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+    if (archiveOpen) params.set('view', 'archive')
+    const queryString = params.toString()
+    const next = `${window.location.pathname}${queryString ? `?${queryString}` : ''}`
     if (`${window.location.pathname}${window.location.search}` !== next) window.history.replaceState(null, '', next)
-  }, [zone.id, packId, pmMode, query, fabricConfig, year])
+  }, [zone.id, packId, pmMode, query, fabricConfig, year, archiveOpen])
 
   useEffect(() => {
     const onPop = () => {
@@ -818,6 +1329,7 @@ export default function UrbanStorytelling() {
       setYear(params.year ?? new Date().getFullYear())
       setPmMode(params.pm)
       setPackId(params.pack)
+      setArchiveOpen(new URLSearchParams(window.location.search).get('view') === 'archive')
       setPackOverride(null)
       setFabricConfig((prev) => {
         const preset = params.fabric.palette
@@ -847,14 +1359,32 @@ export default function UrbanStorytelling() {
     setZoneError(null)
     try {
       let geo: { lat: number; lon: number } | null = null
-      try { geo = await geocodePlaceInCity(draft.name, draft.city) } catch { geo = null }
-      if (!geo) { setZoneError(t.zoneGeoError); return }
+      let zoom = 14
+      if (zoneGeometry) {
+        if (zoneThemes.length === 0) { setZoneError(t.zoneThemesError); return }
+        const ring = geometryToLatLngs(zoneGeometry)
+        const frame = bboxCenterZoom(ring)
+        geo = { lat: frame.center[0], lon: frame.center[1] }
+        zoom = frame.zoom
+      } else {
+        try { geo = await geocodePlaceInCity(draft.name, draft.city) } catch { geo = null }
+        if (!geo) { setZoneError(t.zoneGeoError); return }
+      }
 
-      const input: PilotZoneInput = { ...draft, lat: geo.lat, lon: geo.lon, zoom: 14 }
+      const input: PilotZoneInput = {
+        ...draft,
+        lat: geo.lat,
+        lon: geo.lon,
+        zoom,
+        ...(zoneGeometry ? { geometry: zoneGeometry } : {}),
+        ...(zoneThemes.length > 0 ? { themes: zoneThemes } : {}),
+        color: zoneColor,
+      }
       const invalid = validateZoneInput(input)
       if (invalid) {
         setZoneError(invalid === 'name' || invalid === 'city' ? t.zoneErrorName
           : invalid === 'focus' ? t.zoneErrorFocus
+          : invalid === 'geometry' ? t.zoneDrawInvalid
           : t.zoneGeoError)
         return
       }
@@ -877,6 +1407,15 @@ export default function UrbanStorytelling() {
         setZoneTokens(next)
       }
       setDraft(EMPTY_DRAFT)
+      setZoneGeometry(null)
+      setZoneThemes([])
+      setZoneThemeInput('')
+      setZoneColor('#1d6f6a')
+      setDrawMode('off')
+      setDrawVertices([])
+      setDrawHover(null)
+      setDrawRectStart(null)
+      setDrawError(null)
       setZoneError(null)
       setZoneNotice(null)
       setEditorOpen(false)
@@ -887,7 +1426,7 @@ export default function UrbanStorytelling() {
     } finally {
       setZoneSaving(false)
     }
-  }, [draft, editingZoneId, focusZone, storage, t])
+  }, [draft, editingZoneId, focusZone, storage, t, zoneColor, zoneGeometry, zoneThemes])
 
   const startEditZone = useCallback((target: DramaturgicalZone) => {
     setDraft({
@@ -902,6 +1441,15 @@ export default function UrbanStorytelling() {
       zoom: target.zoom,
     })
     setEditingZoneId(target.id)
+    setZoneGeometry(target.geometry ?? null)
+    setZoneThemes(target.semanticThemes ?? [])
+    setZoneColor(target.color ?? '#1d6f6a')
+    setDraft((prev) => ({ ...prev, closed: target.closed === true }))
+    setDrawMode('off')
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
     setZoneError(null)
     setEditorOpen(true)
   }, [])
@@ -974,7 +1522,7 @@ export default function UrbanStorytelling() {
         setDraft({ ...input, lat: updated.center[0], lon: updated.center[1], zoom: updated.zoom })
       }
       if (zoneId === updated.id) {
-        setPoint(updated.center)
+        setPoint(null)
         mapRef.current?.setView(updated.center, updated.zoom)
       }
       setZoneNotice(t.zoneRegeolocated.replace('{place}', geo.label || query))
@@ -1014,8 +1562,10 @@ export default function UrbanStorytelling() {
       setEditorOpen(false)
     }
     if (zoneId === id) {
-      const fallback = mergeZones(updated)[0]!
+      const fallback = mergeZones(updated).find((candidate) => candidate.status === 'active') ?? mergeZones(updated)[0]!
       setText('')
+      setArea('')
+      setStoryThemes([])
       focusZone(fallback)
     }
   }, [editingZoneId, focusZone, pilotZones, storage, t, zoneId])
@@ -1103,6 +1653,21 @@ export default function UrbanStorytelling() {
     }
   }, [pendingMedia.length, uploadPending, t.typeErr, zone.id])
 
+  const authorRef = useMemo(() => {
+    if (!storage) return ''
+    try {
+      const key = 'assist-urban.author-ref.v1'
+      let value = storage.getItem(key)
+      if (!value) {
+        value = `au_${crypto.randomUUID()}`
+        storage.setItem(key, value)
+      }
+      return value
+    } catch {
+      return ''
+    }
+  }, [storage])
+
   const publish = useCallback(async () => {
     if (text.trim().length === 0) { setError(t.errorEmpty); return }
     if (comparative) {
@@ -1131,9 +1696,12 @@ export default function UrbanStorytelling() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           note: {
+            ...(authorRef ? { note_id: authorRef } : {}),
             text, ts: new Date().toISOString(), lang, dz: zone.id,
-            lat: geoMode === 'grid' ? point[0] : null,
-            lon: geoMode === 'grid' ? point[1] : null,
+            ...(area.trim() ? { area: area.trim() } : {}),
+            ...(storyThemes.length > 0 ? { themes: storyThemes } : {}),
+            lat: geoMode === 'grid' && point ? point[0] : null,
+            lon: geoMode === 'grid' && point ? point[1] : null,
             comparative,
             media,
           },
@@ -1156,6 +1724,11 @@ export default function UrbanStorytelling() {
       setSelected(story.id)
       setPendingMedia([])
       setText('')
+      setArea('')
+      setStoryThemes([])
+      setThemeInput('')
+      setPoint(null)
+      setAreaError(null)
       setDraftNotice(null)
       await clearQueue(zone.id)
       clearDraft(storage, zone.id)
@@ -1168,11 +1741,12 @@ export default function UrbanStorytelling() {
       setUploadPct(null)
       setBusy(false)
     }
-  }, [text, pendingMedia, comparative, lang, geoMode, point, zone.id, t, uploadPending, storage])
+  }, [text, area, storyThemes, authorRef, pendingMedia, comparative, lang, geoMode, point, zone.id, t, uploadPending, storage])
 
   const deleteStory = useCallback(async (story: PublishedStory) => {
     const token = myStories[story.id]
-    if (!token) return
+    const curator = isCurator ? curatorToken.trim() : ''
+    if (!token && !curator) return
     if (!window.confirm(t.deleteConfirm)) return
     setDeletingId(story.id)
     setError(null)
@@ -1180,7 +1754,7 @@ export default function UrbanStorytelling() {
       const res = await fetch('/api/story', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: story.id, dz: story.dz, token }),
+        body: JSON.stringify({ id: story.id, dz: story.dz ?? zone.id, token: token ?? '', ...(curator ? { curatorToken: curator } : {}) }),
       })
       const body = await res.json().catch(() => ({} as { error?: string }))
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
@@ -1192,24 +1766,248 @@ export default function UrbanStorytelling() {
         saveMyStories(next, storage)
         return next
       })
-      if (selected === story.id) setSelected(null)
+      if (selected === story.id) { setSelected(null); setDetailOpen(false) }
       setStoryVersion((value) => value + 1)
     } catch (e) {
       setError(e instanceof Error ? e.message : t.deleteFailed)
     } finally {
       setDeletingId(null)
     }
-  }, [myStories, selected, storage, t])
+  }, [curatorToken, isCurator, myStories, selected, storage, t, zone.id])
 
-  const deleteButton = (story: PublishedStory) => myStories[story.id] ? (
-    <button
-      className="au-chip au-delete"
-      disabled={deletingId === story.id}
-      onClick={(event) => { event.stopPropagation(); void deleteStory(story) }}
-    >
-      {deletingId === story.id ? t.deleting : t.deleteStory}
-    </button>
-  ) : null
+  const handleImportedPublished = useCallback((story: PublishedStory, editToken: string) => {
+    if (editToken) {
+      setMyStories((prev) => {
+        const next = { ...prev, [story.id]: editToken }
+        saveMyStories(next, storage)
+        return next
+      })
+    }
+    setStories((prev) => [story, ...prev.filter((candidate) => candidate.id !== story.id)].slice(0, 144))
+    const cached = loadCachedStories(zone.id, storage)
+    const merged = [story, ...(cached?.stories ?? [])].filter((entry, index, list) => list.findIndex((other) => other.id === entry.id) === index)
+    cacheStories(zone.id, merged.slice(0, 48), storage)
+    setSelected(story.id)
+    setStoryVersion((value) => value + 1)
+    logTechnical('docx.story.publish', { status: 200, dz: zone.id, count: story.media.length })
+  }, [storage, zone.id])
+
+  const openStoryDetail = useCallback((storyId: string) => {
+    setSelected(storyId)
+    setDetailOpen(true)
+  }, [])
+
+  const openArchive = useCallback(() => {
+    setDetailOpen(false)
+    setArchiveOpen(true)
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0 })
+  }, [])
+
+  const closeArchive = useCallback(() => setArchiveOpen(false), [])
+
+  const themeSuggestions = useMemo<SuggestedTheme[]>(() => {
+    const semantic = zone.semanticThemes ?? []
+    if (semantic.length > 0) {
+      return semantic.map((value) => findSuggestedTheme(value) ?? { id: value, it: value, en: value })
+    }
+    return suggestedThemesForZone(zone.id)
+  }, [zone.id, zone.semanticThemes])
+
+  const toggleStoryTheme = useCallback((value: string) => {
+    setStoryThemes((prev) => prev.includes(value)
+      ? prev.filter((theme) => theme !== value)
+      : prev.length >= MAX_STORY_THEMES ? prev : [...prev, value])
+  }, [])
+
+  const addStoryTheme = useCallback(() => {
+    const normalized = normalizeStoryTheme(themeInput, themeSuggestions)
+    if (!normalized) { setThemeInput(''); return }
+    setStoryThemes((prev) => prev.includes(normalized) || prev.length >= MAX_STORY_THEMES ? prev : [...prev, normalized])
+    setThemeInput('')
+  }, [themeInput, themeSuggestions])
+
+  const areaOptions = useMemo(() => {
+    const values = new Set<string>()
+    for (const story of zoneStories) {
+      const value = story.area?.trim()
+      if (value) values.add(value)
+    }
+    return [...values].sort((a, b) => a.localeCompare(b))
+  }, [zoneStories])
+
+  const switchZoneForStory = useCallback((id: string) => {
+    if (id === zone.id) return
+    if (text.trim() || area.trim()) skipDraftRestoreRef.current = true
+    switchZone(id)
+  }, [area, switchZone, text, zone.id])
+
+  const detectZoneArea = useCallback(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setAreaError(t.locationUnavailable)
+      return
+    }
+    setLocating(true)
+    setLocationError(null)
+    setAreaError(null)
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const next: [number, number] = [position.coords.latitude, position.coords.longitude]
+        applyPosition(position)
+        const nearest = nearestActiveZone(next, zones)
+        const nearby = nearest && nearest.distanceKm <= 80 ? nearest : null
+        if (nearby) {
+          if (nearby.zone.id !== zone.id) {
+            skipDraftRestoreRef.current = true
+            switchZone(nearby.zone.id)
+            const map = mapRef.current
+            if (map) {
+              map.invalidateSize()
+              map.setView(next, Math.max(map.getZoom(), 15))
+            }
+          }
+        }
+        void (async () => {
+          let label = ''
+          try {
+            const reverse = await reverseGeocode(next[0], next[1])
+            label = reverse?.area ?? ''
+          } catch {
+            label = ''
+          }
+          if (!label && nearby) label = nearby.zone.city || nearby.zone.label
+          if (label) setArea(label.slice(0, 80))
+          if (!nearby) setAreaError(t.areaNoZone)
+          setLocating(false)
+        })()
+      },
+      (error) => {
+        const message = locationErrorMessage(error)
+        setLocationError(message)
+        setAreaError(message)
+        setLocating(false)
+      },
+      { enableHighAccuracy: true, timeout: 12_000, maximumAge: 3_000 },
+    )
+  }, [applyPosition, area, locationErrorMessage, switchZone, t, text, zone.id, zones])
+
+  const openNewZone = useCallback(() => {
+    if (!isCurator) { promptCurator(false); return }
+    if (!pilotMode) togglePilot()
+    setCityEditorOpen(false)
+    setEditingZoneId(null)
+    setZoneError(null)
+    setZoneGeometry(null)
+    setZoneThemes([])
+    setZoneThemeInput('')
+    setZoneColor('#1d6f6a')
+    setDrawMode('off')
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
+    setDraft((prev) => ({ ...prev, city: prev.city || zone.city }))
+    setEditorOpen(true)
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [isCurator, pilotMode, promptCurator, togglePilot, zone.city])
+
+  const startDrawing = useCallback((mode: 'poly' | 'rect') => {
+    setDrawMode(mode)
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
+    window.setTimeout(() => {
+      document.getElementById('au-map')?.scrollIntoView({ behavior: 'auto', block: 'center' })
+    }, 80)
+  }, [])
+
+  const cancelDrawing = useCallback(() => {
+    setDrawMode('off')
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
+    window.setTimeout(() => {
+      document.querySelector('.au-zone-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 80)
+  }, [])
+
+  const undoDrawPoint = useCallback(() => {
+    setDrawError(null)
+    if (drawMode === 'rect') {
+      setDrawRectStart(null)
+      setDrawVertices([])
+      setDrawHover(null)
+      return
+    }
+    setDrawVertices((prev) => prev.slice(0, -1))
+  }, [drawMode])
+
+  const finishDrawing = useCallback(() => {
+    let ring: LatLng[] | null = null
+    if (drawMode === 'rect') {
+      if (drawRectStart && drawHover) {
+        const corners = rectangleRing(drawRectStart, drawHover)
+        ring = corners.length === 4 ? closeOrthogonalRing(corners) : null
+      }
+    } else if (drawMode === 'poly') {
+      ring = closeOrthogonalRing(drawVertices)
+    }
+    if (!ring || validateZoneRing(ring)) {
+      setDrawError(t.zoneDrawInvalid)
+      return
+    }
+    setZoneGeometry(latLngsToGeometry(ring))
+    setDrawMode('off')
+    setDrawVertices([])
+    setDrawHover(null)
+    setDrawRectStart(null)
+    setDrawError(null)
+    window.setTimeout(() => {
+      document.querySelector('.au-zone-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 80)
+  }, [drawHover, drawMode, drawRectStart, drawVertices, t.zoneDrawInvalid])
+
+  const toggleZoneTheme = useCallback((value: string) => {
+    setZoneThemes((prev) => prev.includes(value) ? prev.filter((theme) => theme !== value) : prev.length >= 8 ? prev : [...prev, value])
+  }, [])
+
+  const addZoneTheme = useCallback(() => {
+    const normalized = normalizeStoryTheme(zoneThemeInput, themeSuggestions)
+    if (!normalized) { setZoneThemeInput(''); return }
+    setZoneThemes((prev) => prev.includes(normalized) || prev.length >= 8 ? prev : [...prev, normalized])
+    setZoneThemeInput('')
+  }, [themeSuggestions, zoneThemeInput])
+
+  useEffect(() => {
+    if (drawMode === 'off') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        cancelDrawing()
+      } else if (event.key === 'Enter') {
+        event.preventDefault()
+        finishDrawing()
+      } else if (event.key === 'Backspace') {
+        event.preventDefault()
+        undoDrawPoint()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cancelDrawing, drawMode, finishDrawing, undoDrawPoint])
+
+  useEffect(() => {
+    if ((!editorOpen || !pilotMode) && drawMode !== 'off') {
+      setDrawMode('off')
+      setDrawVertices([])
+      setDrawHover(null)
+      setDrawRectStart(null)
+      setDrawError(null)
+    }
+  }, [drawMode, editorOpen, pilotMode])
 
   const zonesByCity = useMemo(() => {
     const groups = new Map<string, DramaturgicalZone[]>()
@@ -1223,6 +2021,8 @@ export default function UrbanStorytelling() {
   }, [pilotZones])
 
   const selectedStory = zoneStories.find((story) => story.id === selected) ?? null
+  const selectedImage = selectedStory?.media.find((media) => media.kind === 'image')
+  const selectedPalette = selectedImage ? storyPalettes[selectedImage.id] ?? null : null
   const draftError = zoneError
   const shareSearch = serializeUrlParams({
     dz: zone.id,
@@ -1256,7 +2056,8 @@ export default function UrbanStorytelling() {
         <div className="au-brandrow">
           <span className="au-brand">{t.brand}</span>
           <span className="au-brand-name">{t.brandName}</span>
-          <a className="au-suite-link" href="/control">SUITE ↗</a>
+          <a className="au-suite-link" href="#au-whitepaper">{t.whitepaperNav}</a>
+          <a className="au-suite-link" href="https://musico-syntagma-suite.netlify.app/">SUITE ↗</a>
           <span className="au-langswitch" role="group" aria-label={t.langLabel}>
             {(['it', 'en'] as UiLang[]).map((l) => (
               <button key={l} className={ui === l ? 'on' : ''} onClick={() => switchUi(l)}>{l.toUpperCase()}</button>
@@ -1265,20 +2066,26 @@ export default function UrbanStorytelling() {
         </div>
         <h1>{t.title}</h1>
         <p className="au-lede">{t.subtitle}</p>
+      </header>
+
+
+      {!online && <OfflineBanner t={t} cachedAt={cachedAt} />}
+
+      <section className="au-map-controls" aria-label={t.zoneLabel}>
         <div className="au-modes">
           <span className="au-media-label">{t.zoneLabel}</span>
-          {zones.map((candidate) => {
-            const coming = candidate.status === 'coming'
+          {zones.filter((candidate) => candidate.status === 'active').map((candidate) => {
             const origin = candidate.origin === 'pilot' ? t.pilotZone : t.curatedZone
             return (
               <button key={candidate.id}
                 data-testid="dz-chip"
                 data-zone-id={candidate.id}
                 data-zone-origin={candidate.origin}
-                className={`au-chip${zoneId === candidate.id ? ' on' : ''}${coming ? ' coming' : ''}${candidate.origin === 'pilot' ? ' pilot' : ''}`}
+                className={`au-chip${zoneId === candidate.id ? ' on' : ''}${candidate.origin === 'pilot' ? ' pilot' : ''}`}
                 onClick={() => switchZone(candidate.id)}
-                title={coming ? `${candidate.focus[ui]} — ${t.comingSoon}` : `${origin} · ${candidate.focus[ui]}`}>
-                {candidate.label}{coming ? ` · ${t.comingSoon}` : ''}
+                title={`${origin} · ${candidate.focus[ui]}`}>
+                {candidate.color && <i className="au-zone-dot" style={{ background: candidate.color }} />}
+                {candidate.label}
               </button>
             )
           })}
@@ -1327,11 +2134,59 @@ export default function UrbanStorytelling() {
             </button>
           )}
         </div>
-        <p className="au-hint">{zone.focus[ui]}</p>
+        <p className="au-hint au-map-focus">{zone.focus[ui]}</p>
+        <div className="au-curator-box">
+          {zone.curator && <span className="au-project-note" data-testid="project-curator">{zone.curator[ui]}</span>}
+          <details
+            className="au-curator"
+            data-testid="curator-box"
+            open={curatorOpen}
+            onToggle={(event) => setCuratorOpen(event.currentTarget.open)}
+          >
+            <summary>{isCurator ? t.curatorActive : t.curatorMode}</summary>
+            <div className="au-curator-controls">
+              <input
+                ref={curatorInputRef}
+                type="password"
+                value={curatorInput}
+                autoComplete="off"
+                placeholder={t.curatorKey}
+                data-testid="curator-key"
+                onChange={(event) => { setCuratorInput(event.target.value); setCuratorError(null) }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter') return
+                  event.preventDefault()
+                  void enableCurator()
+                }}
+              />
+              <button
+                type="button"
+                className="au-chip"
+                data-testid="curator-enable"
+                onClick={() => void enableCurator()}
+              >
+                {t.curatorSave}
+              </button>
+              {isCurator && (
+                <button
+                  type="button"
+                  className="au-chip"
+                  data-testid="curator-disable"
+                  onClick={disableCurator}
+                >
+                  {t.curatorClear}
+                </button>
+              )}
+            </div>
+            {curatorError && <p className="au-error" data-testid="curator-error">{curatorError}</p>}
+            <p className="au-hint">{t.curatorHint}</p>
+          </details>
+        </div>
+        {!isCurator && zone.closed && (
+          <p className="au-hint au-closed-note" data-testid="map-curator-only">{t.mapCuratorOnlyPoint}</p>
+        )}
         {pilotMode && <p className="au-hint au-pilot-hint">{t.pilotHint}</p>}
-      </header>
-
-      {!online && <OfflineBanner t={t} cachedAt={cachedAt} />}
+      </section>
 
       {pilotMode && !cityEditorOpen && pilotZones.length > 0 && (
         <section className="au-zone-manage" data-testid="dz-manage">
@@ -1429,6 +2284,76 @@ export default function UrbanStorytelling() {
             <label>{t.themeEn}
               <input value={draft.themeEn} onChange={(e) => setDraft({ ...draft, themeEn: e.target.value })} />
             </label>
+            <label className="au-zone-closed">
+              <span>{t.zoneClosedLabel}</span>
+              <input
+                type="checkbox"
+                checked={draft.closed === true}
+                data-testid="zone-closed"
+                onChange={(e) => setDraft({ ...draft, closed: e.target.checked })}
+              />
+            </label>
+          </div>
+          <div className="au-zone-geometry" data-testid="zone-geometry">
+            <span className="au-media-label">{t.zoneGeometryLabel}</span>
+            {zoneGeometry ? (
+              <p className="au-hint" data-testid="zone-geometry-status">
+                {t.zoneGeometryStatus(geometryToLatLngs(zoneGeometry).length, polygonAreaKm2(geometryToLatLngs(zoneGeometry)))}
+              </p>
+            ) : (
+              <p className="au-hint">{t.zoneNoGeometry}</p>
+            )}
+            <p className="au-hint">{t.zoneGeometryHint}</p>
+            <div className="au-row au-tight au-zone-color-row">
+              <button type="button" className="au-chip" data-testid="zone-draw-poly" onClick={() => startDrawing('poly')}>{t.zoneDrawPolygon}</button>
+              <button type="button" className="au-chip" data-testid="zone-draw-rect" onClick={() => startDrawing('rect')}>{t.zoneDrawRect}</button>
+              {zoneGeometry && (
+                <button type="button" className="au-chip" data-testid="zone-draw-clear" onClick={() => setZoneGeometry(null)}>{t.zoneDrawClear}</button>
+              )}
+              <label className="au-zone-color">
+                <span className="au-media-label">{t.zoneColorLabel}</span>
+                <input type="color" value={zoneColor} data-testid="zone-color" onChange={(event) => setZoneColor(event.target.value)} />
+              </label>
+            </div>
+            <div className="au-zone-themes" data-testid="zone-themes">
+              <span className="au-media-label">{t.zoneThemesLabel}</span>
+              <div className="au-theme-chips">
+                {themeSuggestions.map((theme) => {
+                  const on = zoneThemes.includes(theme.id)
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      className={`au-cat-chip${on ? ' on' : ''}`}
+                      aria-pressed={on}
+                      data-testid={`zone-theme-${theme.id}`}
+                      onClick={() => toggleZoneTheme(theme.id)}
+                    >
+                      {themeLabel(theme.id, ui, themeSuggestions)}
+                    </button>
+                  )
+                })}
+                {zoneThemes.filter((value) => !themeSuggestions.some((theme) => theme.id === value)).map((value) => (
+                  <button key={value} type="button" className="au-cat-chip on" title={t.deleteStory} onClick={() => toggleZoneTheme(value)}>
+                    {themeLabel(value, ui, themeSuggestions)} ×
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={zoneThemeInput}
+                maxLength={60}
+                placeholder={t.themeAddPh}
+                data-testid="zone-theme-input"
+                onChange={(event) => setZoneThemeInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ',') return
+                  event.preventDefault()
+                  addZoneTheme()
+                }}
+                onBlur={() => { if (zoneThemeInput.trim()) addZoneTheme() }}
+              />
+            </div>
           </div>
           <div className="au-row au-tight">
             <button className="au-submit" disabled={zoneSaving} onClick={() => void createZone()}>
@@ -1441,6 +2366,15 @@ export default function UrbanStorytelling() {
                 setZoneError(null)
                 setEditingZoneId(null)
                 setDraft(EMPTY_DRAFT)
+                setZoneGeometry(null)
+                setZoneThemes([])
+                setZoneThemeInput('')
+                setZoneColor('#1d6f6a')
+                setDrawMode('off')
+                setDrawVertices([])
+                setDrawHover(null)
+                setDrawRectStart(null)
+                setDrawError(null)
               }}
             >
               {t.cancel}
@@ -1451,39 +2385,62 @@ export default function UrbanStorytelling() {
         </section>
       )}
 
-      {pmMode && bundle && (
-        <ProjectPanel
-          ui={ui}
-          t={t}
-          pack={packOverride ?? bundle.pack}
-          library={packLibrary}
-          shareUrl={shareUrl}
-          onApply={(next) => {
-            setPackOverride(next)
-            setPackId(packLibrary.some((candidate) => candidate.id === next.id) ? next.id : undefined)
-          }}
-          onSaved={(saved) => {
-            setPackOverride(null)
-            setPackId(saved.id)
-            setPackLibrary((prev) => [...prev.filter((candidate) => candidate.id !== saved.id), saved])
-          }}
-          onApplyDefaults={(next) => setQuery(next ?? { kind: 'free' })}
-          onClose={() => setPmMode(false)}
-        />
-      )}
-
-      <nav className="au-sectionnav" aria-label={t.sections}>
-        <a href="#au-state">{t.stateTitle}</a>
-        <a href="#au-map">{t.mapTitle}</a>
-        <a href="#au-story">{t.storyTitle}</a>
-        <a href="#au-wall">{t.wallTitle}</a>
-      </nav>
-
-      <section className="au-grid">
-        <div className="au-col">
-          <div className="au-card" id="au-map">
-            <h2>{t.mapTitle}</h2>
-            <div ref={mapDiv} className="au-map" />
+          <div className="au-card au-map-card" id="au-map">
+            <div className="au-wall-head">
+              <h2>{t.mapTitle}</h2>
+              <div className="au-map-lang" role="group" aria-label={t.mapLanguageLabel} data-testid="map-language">
+                <span className="au-media-label">{t.mapLanguageLabel}</span>
+                {(['en', 'ar', 'both'] as MapLang[]).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className={`au-chip${mapLang === code ? ' on' : ''}`}
+                    aria-pressed={mapLang === code}
+                    data-testid={`map-lang-${code}`}
+                    onClick={() => {
+                      setMapLang(code)
+                      try { window.localStorage.setItem('assist-urban.map-lang.v1', code) } catch { /* ignore */ }
+                    }}
+                  >
+                    {code === 'en' ? t.mapLanguageEn : code === 'ar' ? t.mapLanguageAr : t.mapLanguageBoth}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {drawMode !== 'off' && (
+              <div className="au-draw-toolbar" data-testid="zone-draw-toolbar">
+                <div className="au-row au-tight">
+                  <span className="au-media-label">{t.zoneDrawMode}</span>
+                  <button type="button" className={`au-chip${drawMode === 'poly' ? ' on' : ''}`} data-testid="zone-draw-mode-poly" onClick={() => startDrawing('poly')}>{t.zoneDrawPolygon}</button>
+                  <button type="button" className={`au-chip${drawMode === 'rect' ? ' on' : ''}`} data-testid="zone-draw-mode-rect" onClick={() => startDrawing('rect')}>{t.zoneDrawRect}</button>
+                  <button type="button" className="au-chip" data-testid="zone-draw-undo" onClick={undoDrawPoint}>{t.zoneDrawUndo}</button>
+                  <button type="button" className="au-submit" data-testid="zone-draw-close" onClick={finishDrawing}>{t.zoneDrawClose}</button>
+                  <button type="button" className="au-chip" data-testid="zone-draw-cancel" onClick={cancelDrawing}>{t.cancel}</button>
+                </div>
+                <p className="au-hint">{drawMode === 'rect' ? t.zoneDrawRectHint : t.zoneDrawPolyHint} {t.zoneDrawStraightNote}</p>
+                <p className="au-hint">{t.zoneDrawEditHint} {t.zoneDrawKeysHint}{' '}
+                  <b data-testid="zone-draw-count">{t.zoneDrawPoints(drawVertices.length)}</b>
+                </p>
+                {drawError && <p className="au-error" data-testid="zone-draw-error">{drawError}</p>}
+              </div>
+            )}
+            <div className="au-map-wrap">
+              <div ref={mapDiv} className="au-map" />
+              {drawMode !== 'off' && (
+                <div className="au-draw-hud" data-testid="zone-draw-hud">
+                  <span className="au-draw-hud-title">
+                    {drawMode === 'rect' ? t.zoneDrawRectHint : t.zoneDrawPolyHint}
+                  </span>
+                  <span className="au-draw-hud-points">{t.zoneDrawPoints(drawVertices.length)}</span>
+                  <div className="au-draw-hud-actions">
+                    <button type="button" className="au-submit" data-testid="zone-draw-close-hud" onClick={finishDrawing}>{t.zoneDrawClose}</button>
+                    <button type="button" className="au-chip" data-testid="zone-draw-exit-hud" onClick={cancelDrawing}>{t.zoneDrawExit}</button>
+                  </div>
+                  {drawError && <span className="au-error">{drawError}</span>}
+                  <span className="au-draw-hud-keys">{t.zoneDrawKeysHint}</span>
+                </div>
+              )}
+            </div>
             <div className="au-fabric-controls">
               <button
                 type="button"
@@ -1522,13 +2479,12 @@ export default function UrbanStorytelling() {
                 <span className="au-media-label">{t.fabricRelations}</span>
                 {RELATION_TYPES.map((type) => {
                   const relation = bundle?.state.fabric.relations.find((candidate) => candidate.type === type)
-                  const unavailable = type === 'semantic' || (relation ? !relation.available : false)
+                  const unavailable = relation ? !relation.available : false
                   return (
                     <label key={type} className={unavailable ? 'off' : ''} title={unavailable ? `${t.relationUnavailable}: ${relation?.reason ?? 'no_embeddings'}` : ''}>
                       <input
                         type="checkbox"
                         checked={fabricConfig.relations[type]}
-                        disabled={type === 'semantic'}
                         onChange={() => setFabricConfig((prev) => ({
                           ...prev,
                           relations: { ...prev.relations, [type]: !prev.relations[type] },
@@ -1571,7 +2527,7 @@ export default function UrbanStorytelling() {
                       className="au-chip"
                       onClick={() => setFabricPick({ kind: 'zone', id: zone.cell, title: zone.cell, body: zone.explanation })}
                     >
-                      {zone.count} · {zone.cell.slice(-8)}
+                      {zone.count} · {placeLabelForLang(zone.label, mapLang) || zone.cell.slice(-8)}
                     </button>
                   ))}
                   {(!bundle || (bundle.state.fabric.edges.length === 0 && bundle.state.fabric.zones.length === 0)) && (
@@ -1582,6 +2538,18 @@ export default function UrbanStorytelling() {
             )}
 
             <div className="au-geo-actions">
+              <button
+                type="button"
+                className="au-chip"
+                data-testid="center-zone"
+                onClick={() => {
+                  setPoint(zone.center)
+                  const map = mapRef.current
+                  if (map) { map.invalidateSize(); map.setView(zone.center, zone.zoom) }
+                }}
+              >
+                {t.centerZone}
+              </button>
               <button type="button" className="au-chip" data-testid="au-locate" disabled={locating} onClick={locateMe}>
                 {locating ? t.locating : t.locateMe}
               </button>
@@ -1594,12 +2562,126 @@ export default function UrbanStorytelling() {
             <p className="au-hint">{t.mapHint}</p>
           </div>
 
+      <WhitepaperSection t={t} ui={ui} />
+
+      {pmMode && bundle && (
+        <ProjectPanel
+          ui={ui}
+          t={t}
+          pack={packOverride ?? bundle.pack}
+          library={packLibrary}
+          shareUrl={shareUrl}
+          onApply={(next) => {
+            setPackOverride(next)
+            setPackId(packLibrary.some((candidate) => candidate.id === next.id) ? next.id : undefined)
+          }}
+          onSaved={(saved) => {
+            setPackOverride(null)
+            setPackId(saved.id)
+            setPackLibrary((prev) => [...prev.filter((candidate) => candidate.id !== saved.id), saved])
+          }}
+          onApplyDefaults={(next) => setQuery(next ?? { kind: 'free' })}
+          onClose={() => setPmMode(false)}
+        />
+      )}
+
+      <nav className="au-sectionnav" aria-label={t.sections}>
+        <a href="#au-map">{t.mapTitle}</a>
+        <a href="#au-state">{t.stateTitle}</a>
+        <a href="#au-import">{t.importTitle}</a>
+        <a href="#au-story">{t.storyTitle}</a>
+        <a href="#au-wall">{t.wallTitle}</a>
+        <a href="#au-whitepaper">{t.whitepaperNav}</a>
+      </nav>
+
+      <section className="au-grid">
+        <div className="au-col">
           <div className="au-card" id="au-story">
             <h2>{t.storyTitle}</h2>
-            <div className="au-presets">
-              {zone.presets.map((preset) => (
-                <button key={preset.label} className="au-chip" onClick={() => { setText(preset.text); setLang(preset.lang) }}>{preset.label}</button>
-              ))}
+            {zone.closed && !isCurator ? (
+              <p className="au-hint au-closed-notice" data-testid="closed-zone-notice">{t.closedZoneNotice}</p>
+            ) : (
+              <>
+            <div className="au-story-loc">
+              <label>{t.storyZoneLabel}
+                <select data-testid="story-zone" value={zone.id} onChange={(event) => switchZoneForStory(event.target.value)}>
+                  {zones.filter((candidate) => candidate.status === 'active').map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.label}{candidate.city && candidate.city !== candidate.label ? ` · ${candidate.city}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>{t.storyAreaLabel}
+                <input
+                  list="au-area-list"
+                  data-testid="story-area"
+                  value={area}
+                  maxLength={80}
+                  placeholder={t.storyAreaPh}
+                  onChange={(event) => { setArea(event.target.value); setAreaError(null) }}
+                />
+                <datalist id="au-area-list">
+                  {areaOptions.map((value) => <option key={value} value={value} />)}
+                </datalist>
+              </label>
+              <div className="au-story-loc-actions">
+                <button type="button" className="au-chip" data-testid="detect-area" disabled={locating} onClick={detectZoneArea}>
+                  {locating ? t.locating : t.detectArea}
+                </button>
+                <button type="button" className="au-chip" data-testid="story-new-zone" onClick={openNewZone}>
+                  {t.newZoneFromStory}
+                </button>
+              </div>
+            </div>
+            {areaError && <p className="au-error" data-testid="area-error">{areaError}</p>}
+            <div className="au-story-themes" data-testid="story-themes" title={t.storyThemesHint}>
+              <span className="au-media-label">{t.storyThemesLabel}</span>
+              <select
+                className="au-theme-suggest"
+                data-testid="story-theme-suggest"
+                value=""
+                aria-label={t.storyThemesSuggested}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (value) toggleStoryTheme(value)
+                  event.target.value = ''
+                }}
+              >
+                <option value="">{t.storyThemesSuggested}</option>
+                {themeSuggestions.filter((theme) => !storyThemes.includes(theme.id)).map((theme) => (
+                  <option key={theme.id} value={theme.id}>{themeLabel(theme.id, ui, themeSuggestions)}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={themeInput}
+                maxLength={60}
+                placeholder={t.themeAddPh}
+                data-testid="story-theme-input"
+                onChange={(event) => setThemeInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ',') return
+                  event.preventDefault()
+                  addStoryTheme()
+                }}
+                onBlur={() => { if (themeInput.trim()) addStoryTheme() }}
+              />
+              {storyThemes.length > 0 && (
+                <div className="au-theme-chips">
+                  {storyThemes.map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className="au-cat-chip on"
+                      title={t.deleteStory}
+                      onClick={() => toggleStoryTheme(value)}
+                    >
+                      {themeLabel(value, ui, themeSuggestions)} ×
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <textarea className="au-text" value={text} rows={5} placeholder={t.storyPh}
               onChange={(e) => setText(e.target.value)} />
@@ -1683,7 +2765,7 @@ export default function UrbanStorytelling() {
                 <span><b>{t.consentNone}</b> — {t.consentNoneHint}</span>
               </label>
             </div>
-            <p className="au-hint">{t.localPoint(point)}</p>
+            <p className="au-hint">{point ? t.localPoint(point) : t.noPoint}</p>
 
             <div className="au-row">
               <button className="au-submit" disabled={busy || totalSize(pendingMedia.map((item) => item.file)) > MEDIA_TOTAL_BUDGET} onClick={publish}>
@@ -1691,7 +2773,22 @@ export default function UrbanStorytelling() {
               </button>
             </div>
             {error && <p className="au-error">{error}</p>}
+              </>
+            )}
           </div>
+
+          <ReasoningPanel
+            t={t}
+            ui={ui}
+            zone={zone}
+            stories={zoneStories}
+            bundle={bundle}
+            suggestedThemes={themeSuggestions}
+          />
+
+          {!(zone.closed && !isCurator) && (
+            <DocxImportPanel t={t} ui={ui} zone={zone} onPublished={handleImportedPublished} />
+          )}
         </div>
 
         <div className="au-col">
@@ -1708,69 +2805,107 @@ export default function UrbanStorytelling() {
               year={year}
               onQuery={setQuery}
               onYear={setYear}
-              onSelectStory={setSelected}
+              onSelectStory={openStoryDetail}
             />
           </div>
 
           <div className="au-card" id="au-wall">
-            <h2>{t.wallTitle} ({zoneStories.length})</h2>
+            <div className="au-wall-head">
+              <h2>{t.wallTitle} ({zoneStories.length})</h2>
+              <button type="button" className="au-chip" data-testid="open-archive" onClick={openArchive}>{t.wallOpenArchive}</button>
+            </div>
+            <p className="au-hint">{t.wallCompactHint}</p>
+            {zoneStories.length > 0 && (
+              <p className="au-hint">
+                {t.wallSummary(
+                  zoneStories.length,
+                  zoneStories.filter((story) => !!story.geo).length,
+                  zoneStories.filter((story) => story.media.length > 0).length,
+                )}
+              </p>
+            )}
             {zoneStories.length === 0 && <p className="au-hint">{t.wallEmpty}</p>}
-            <ul className="au-wall">
-              {zoneStories.map((story) => (
-                <li key={story.id} className={selected === story.id ? 'sel' : ''} onClick={() => setSelected(story.id)}>
-                  <span className="au-wall-dim" style={{ background: ARC_COLORS[story.media[0]?.kind ?? 'text'] }}>{story.media[0]?.kind ?? 'text'}</span>
-                  <span className="au-wall-mood">{story.geo ? story.geo.index : t.noGeo}</span>
-                  <span className="au-wall-id">{story.author_pseudonym} · {story.ts.slice(0, 16).replace('T', ' ')}</span>
-                  <p className="au-wall-text">{story.text.length > 220 ? story.text.slice(0, 220) + '…' : story.text}</p>
-                  {story.comparative && <span className="au-compare-badge">{t.comparative}</span>}
-                  {story.media.length > 0 && (
-                    <div className={`au-wall-media${story.comparative ? ' comparative' : ''}`}>
-                      {story.media.map((m) => (
-                        <figure key={m.id} className="au-media-card">
-                          {(m.timeline || m.caption) && (
-                            <figcaption>
-                              {m.timeline && <b>{m.timeline}</b>}
-                              {m.caption && <small>{m.caption}</small>}
-                            </figcaption>
-                          )}
-                          <MediaThumb media={m} alt="story media" />
-                        </figure>
-                      ))}
-                    </div>
-                  )}
-                  {deleteButton(story)}
-                </li>
-              ))}
-            </ul>
+            {zoneStories.length > 0 && (
+              <ul className="au-wall au-wall-compact">
+                {zoneStories.slice(0, 4).map((story) => {
+                  const image = story.media.find((media) => media.kind === 'image')
+                  const firstLine = story.text.split('\n')[0]?.trim() ?? ''
+                  const labels = (story.themes ?? []).map((value) => themeLabel(value, ui, themeSuggestions))
+                  return (
+                    <li
+                      key={story.id}
+                      data-testid="compact-story"
+                      className={selected === story.id ? 'sel' : ''}
+                      onClick={() => openStoryDetail(story.id)}
+                    >
+                      {image
+                        ? <img className="au-compact-thumb" src={`/api/media?id=${image.id}`} alt="" loading="lazy" />
+                        : <span className="au-wall-dim" style={{ background: ARC_COLORS[story.media[0]?.kind ?? 'text'] }}>{story.media[0]?.kind ?? 'text'}</span>}
+                      <div className="au-compact-main">
+                        <span className="au-compact-title">{firstLine || story.text.slice(0, 80)}</span>
+                        <span className="au-wall-id">
+                          {story.geo ? story.geo.index : t.noGeo} · {story.ts.slice(0, 10)}
+                          {labels.length > 0 ? ` · ${labels.join(' · ')}` : ''}
+                        </span>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {zoneStories.length > 4 && (
+              <div className="au-row au-tight">
+                <button type="button" className="au-chip" data-testid="see-all" onClick={openArchive}>{t.wallSeeAll(zoneStories.length)}</button>
+              </div>
+            )}
           </div>
 
-          {selectedStory && (
-            <div className="au-card">
-              <h2>{t.wallTitle} · {selectedStory.id}</h2>
-              <p className="au-wall-text">{selectedStory.text}</p>
-              {selectedStory.comparative && <span className="au-compare-badge">{t.comparative}</span>}
-              {selectedStory.media.length > 0 && (
-                <div className={`au-wall-media${selectedStory.comparative ? ' comparative' : ''}`}>
-                  {selectedStory.media.map((m) => (
-                    <figure key={m.id} className="au-media-card">
-                      {(m.timeline || m.caption) && (
-                        <figcaption>
-                          {m.timeline && <b>{m.timeline}</b>}
-                          {m.caption && <small>{m.caption}</small>}
-                        </figcaption>
-                      )}
-                      <MediaThumb media={m} alt="story media" />
-                    </figure>
-                  ))}
-                </div>
-              )}
-              <p className="au-meta">{selectedStory.geo ? selectedStory.geo.index : t.noGeo} · {t.anonymous}: {selectedStory.author_pseudonym}</p>
-              <p className="au-hint">{t.privacy}</p>
-              {deleteButton(selectedStory)}
-            </div>
-          )}
         </div>
       </section>
+
+      {detailOpen && selectedStory && (
+        <StoryDetailDialog
+          key={selectedStory.id}
+          story={selectedStory}
+          t={t}
+          ui={ui}
+          palette={selectedPalette}
+          canDelete={Boolean(myStories[selectedStory.id]) || isCurator}
+          deleting={deletingId === selectedStory.id}
+          onDelete={() => void deleteStory(selectedStory)}
+          onClose={() => setDetailOpen(false)}
+        />
+      )}
+
+      {archiveOpen && (
+        <div className="au-archive-page" data-testid="archive-page">
+          <div className="au-archive-inner">
+            <header className="au-archive-top">
+              <div className="au-brandrow">
+                <span className="au-brand">{t.brand}</span>
+                <span className="au-brand-name">{t.brandName}</span>
+                <span className="au-langswitch" role="group" aria-label={t.langLabel}>
+                  {(['it', 'en'] as UiLang[]).map((code) => (
+                    <button key={code} className={ui === code ? 'on' : ''} onClick={() => switchUi(code)}>{code.toUpperCase()}</button>
+                  ))}
+                </span>
+              </div>
+            </header>
+            <ArchiveView
+              ui={ui}
+              t={t}
+              zone={zone}
+              stories={zoneStories}
+              suggestedThemes={themeSuggestions}
+              canCurate={isCurator}
+              deletingId={deletingId}
+              onDeleteStory={(story) => void deleteStory(story)}
+              onBack={closeArchive}
+              onSelectStory={openStoryDetail}
+            />
+          </div>
+        </div>
+      )}
 
       {reportOpen && <ReportPanel t={t} context={reportContext} onClose={() => setReportOpen(false)} />}
 

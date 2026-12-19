@@ -104,6 +104,24 @@ describe('story API', () => {
     expect(missing.status).toBe(404)
   })
 
+  it('allows a project curator holding CURATOR_TOKEN to delete any story', async () => {
+    vi.stubEnv('CURATOR_TOKEN', 'curator-secret-1234')
+    const id = `st_${'c'.repeat(16)}`
+    const key = `dz:beirut:0000000000001:${id}`
+    store.list.mockResolvedValue({ blobs: [{ key }] })
+    store.get.mockResolvedValue({ id, dz: 'beirut', editToken: 'author-token', text: 'x', ts: 't', media: [] })
+    const call = (curatorToken?: string) => new Request('https://example.test/api/story', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, dz: 'beirut', token: '', ...(curatorToken ? { curatorToken } : {}) }),
+    })
+    expect((await handler(call('wrong-secret'), {} as never)).status).toBe(403)
+    const ok = await handler(call('curator-secret-1234'), {} as never)
+    expect(ok.status).toBe(200)
+    expect(store.delete).toHaveBeenCalledWith(key)
+    vi.unstubAllEnvs()
+  })
+
   it('reports storage failure on GET but never fails a publication on it', async () => {
     store.list.mockRejectedValue(new Error('blobs down'))
     const failedList = await handler(new Request('https://example.test/api/story?dz=scicli'), {} as never)

@@ -8,6 +8,7 @@
 
 import { validateConsent, type Consent } from './pipeline/consent.js'
 import { obfuscatePoint, pseudonym, scrubText, textHash } from './pipeline/pii.js'
+import { MAX_STORY_THEMES, normalizeStoryTheme } from './story-themes.js'
 
 export interface MediaRef {
   id: string
@@ -18,6 +19,13 @@ export interface MediaRef {
   /** Optional caption shown under the media in the comparative strip. */
   caption?: string
 }
+
+/** Translations live in a separate field: the citizen's original text is
+ *  never rewritten. Keys are BCP-47 language codes used by the UI detail. */
+export type StoryTranslationLang = 'it' | 'en' | 'ar'
+export type StoryTranslations = Partial<Record<StoryTranslationLang, string>>
+export type TranslationReview = 'reviewed' | 'unreviewed'
+export type StoryTranslationStatus = Partial<Record<StoryTranslationLang, TranslationReview>>
 
 export interface StoryInput {
   note_id?: string
@@ -31,9 +39,19 @@ export interface StoryInput {
   geo_index?: { index: string, res: number }
   /** The Dramaturgical Zone (campaign) the story belongs to. */
   dz?: string | null
+  /** Optional sub-area / neighbourhood / place label chosen by the author. */
+  area?: string | null
+  /** Optional chapter/book section label (base filter for book corpora). */
+  chapter?: string | null
   /** Group these media as a comparison of different timelines. */
   comparative?: boolean
   media?: MediaRef[]
+  /** Optional translations; kept separate from `text`. */
+  translations?: Partial<Record<StoryTranslationLang, unknown>> | null
+  /** Review state of each translation (e.g. EN/AR not reviewed by curator). */
+  translations_status?: Partial<Record<StoryTranslationLang, unknown>> | null
+  /** Dominant themes entered by the narrator (suggested ids or free text). */
+  themes?: unknown
 }
 
 export interface PublishedStory {
@@ -46,9 +64,17 @@ export interface PublishedStory {
   geo: { index: string, res: number } | null
   /** The Dramaturgical Zone (campaign) the story belongs to. */
   dz: string | null
+  /** Optional sub-area / neighbourhood / place label chosen by the author. */
+  area?: string
+  /** Optional chapter/book section label (base filter for book corpora). */
+  chapter?: string
   comparative: boolean
   media: MediaRef[]
   scrubbed_terms: number
+  translations?: StoryTranslations
+  translations_status?: StoryTranslationStatus
+  /** Dominant themes entered by the narrator, used by archive filters. */
+  themes?: string[]
 }
 
 export interface StoryResult {
@@ -108,6 +134,34 @@ export async function publishStory(noteRaw: unknown, consentRaw: unknown): Promi
   const ts = typeof note.ts === 'string' ? note.ts : new Date().toISOString()
   const lang = ['en', 'fr', 'it'].includes(note.lang ?? '') ? note.lang! : 'it'
   const dz = typeof note.dz === 'string' && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(note.dz) ? note.dz : null
+  const cleanTranslations = sanitizeTranslations(note.translations)
+  scrubbed += cleanTranslations.removed
+  const translationStatus = sanitizeTranslationStatus(note.translations_status)
+  const themes: string[] = []
+  if (Array.isArray(note.themes)) {
+    for (const raw of note.themes.slice(0, 24)) {
+      if (typeof raw !== 'string') continue
+      const cleanTheme = scrubText(raw.trim().replace(/\s+/g, ' ').slice(0, 120))
+      scrubbed += cleanTheme.removed
+      const normalized = normalizeStoryTheme(cleanTheme.text)
+      if (!normalized) continue
+      if (themes.some((theme) => theme.toLowerCase() === normalized.toLowerCase())) continue
+      themes.push(normalized)
+      if (themes.length >= MAX_STORY_THEMES) break
+    }
+  }
+  let area: string | undefined
+  if (typeof note.area === 'string' && note.area.trim()) {
+    const cleanArea = scrubText(note.area.trim().replace(/\s+/g, ' ').slice(0, 120))
+    scrubbed += cleanArea.removed
+    area = cleanArea.text.replace(/\s+/g, ' ').trim().slice(0, 80) || undefined
+  }
+  let chapter: string | undefined
+  if (typeof note.chapter === 'string' && note.chapter.trim()) {
+    const cleanChapter = scrubText(note.chapter.trim().replace(/\s+/g, ' ').slice(0, 120))
+    scrubbed += cleanChapter.removed
+    chapter = cleanChapter.text.replace(/\s+/g, ' ').trim().slice(0, 100) || undefined
+  }
 
   let geo: PublishedStory['geo'] = null
   if (decision.geoModeDispatch === 'grid' && hasCoords) {
@@ -126,14 +180,47 @@ export async function publishStory(noteRaw: unknown, consentRaw: unknown): Promi
     ts,
     geo,
     dz,
+    ...(area ? { area } : {}),
+    ...(chapter ? { chapter } : {}),
+    ...(themes.length > 0 ? { themes } : {}),
     comparative,
     media,
     scrubbed_terms: scrubbed,
+    ...(Object.keys(cleanTranslations.value).length > 0 ? { translations: cleanTranslations.value } : {}),
+    ...(Object.keys(translationStatus).length > 0 ? { translations_status: translationStatus } : {}),
   }
   if (JSON.stringify(story).match(/"(?:lat|lon|latitude|longitude)"\s*:/)) {
     throw new Error('coordinate-like keys must never be published')
   }
   return { story, integrity: { pii_scrubbed: true, geo_mode: geo ? 'grid' : 'none', scrubbed_terms: scrubbed } }
+}
+
+const TRANSLATION_LANGS: StoryTranslationLang[] = ['it', 'en', 'ar']
+
+function sanitizeTranslationStatus(raw: StoryInput['translations_status']): StoryTranslationStatus {
+  const out: StoryTranslationStatus = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const language of TRANSLATION_LANGS) {
+    const value = (raw as Partial<Record<StoryTranslationLang, unknown>>)[language]
+    if (value === 'reviewed' || value === 'unreviewed') out[language] = value
+  }
+  return out
+}
+
+function sanitizeTranslations(raw: StoryInput['translations']): { value: StoryTranslations; removed: number } {
+  const value: StoryTranslations = {}
+  if (!raw || typeof raw !== 'object') return { value, removed: 0 }
+  let removed = 0
+  for (const language of TRANSLATION_LANGS) {
+    const candidate = (raw as Partial<Record<StoryTranslationLang, unknown>>)[language]
+    if (typeof candidate !== 'string') continue
+    const trimmed = candidate.trim()
+    if (!trimmed) continue
+    const scrubbed = scrubText(trimmed.slice(0, MAX_TEXT))
+    removed += scrubbed.removed
+    if (scrubbed.text.trim()) value[language] = scrubbed.text
+  }
+  return { value, removed }
 }
 
 function randomHex(n: number): string {

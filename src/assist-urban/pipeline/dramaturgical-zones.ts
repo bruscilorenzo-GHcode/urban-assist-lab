@@ -9,6 +9,8 @@
  *  The core pipeline stays purpose- and city-agnostic: a story always carries
  *  the DZ it belongs to, and the map/wall show only that DZ's stories. */
 
+import { sanitizeZoneGeometry, type ZonePolygonGeometry } from '../zone-geometry.js'
+
 export type ZoneOrigin = 'curated' | 'pilot'
 export type ZoneStatus = 'active' | 'coming'
 
@@ -35,6 +37,18 @@ export interface DramaturgicalZone {
   zoom: number
   themeHint: ZoneCopy
   presets: ZonePreset[]
+  /** Curatorial note displayed in the interface (e.g. closed curated project). */
+  curator?: ZoneCopy
+  /** Closed project: corpus is curated and shown as closed. */
+  closed?: boolean
+  /** Suggested dominant-theme ids for the narrator (never auto-assigned). */
+  suggestedThemes?: string[]
+  /** Hand-drawn semantic zone: orthogonal polygon with straight edges. */
+  geometry?: ZonePolygonGeometry
+  /** Themes attached to a hand-drawn semantic zone. */
+  semanticThemes?: string[]
+  /** User-chosen colour for the semantic zone (hex). */
+  color?: string
   createdAt?: string
 }
 
@@ -48,6 +62,10 @@ export interface PilotZoneInput {
   lat: number | string
   lon: number | string
   zoom: number | string
+  geometry?: ZonePolygonGeometry | null
+  themes?: string[] | null
+  color?: string | null
+  closed?: boolean | null
 }
 
 export const PILOT_ZONES_KEY = 'assist-urban.dramaturgical-zones.v1'
@@ -60,7 +78,7 @@ export const SEED_ZONES: DramaturgicalZone[] = [
     id: 'scicli',
     name: 'Scicli',
     label: 'Scicli',
-    status: 'active',
+    status: 'coming',
     city: 'Scicli',
     origin: 'curated',
     focus: {
@@ -92,7 +110,7 @@ export const SEED_ZONES: DramaturgicalZone[] = [
     id: 'napoli_est',
     name: 'Napoli Est',
     label: 'Napoli Est',
-    status: 'active',
+    status: 'coming',
     city: 'Napoli',
     origin: 'curated',
     focus: {
@@ -128,8 +146,8 @@ export const SEED_ZONES: DramaturgicalZone[] = [
     city: 'Beirut',
     origin: 'curated',
     focus: {
-      it: 'Hamra, il porto e i quartieri di Beirut, tra Mediterraneo, ricostruzione e memoria',
-      en: 'Hamra, the port and the neighborhoods of Beirut, between the Mediterranean, reconstruction and memory',
+      it: 'Beirut, tra Mediterraneo, ricostruzione e memoria',
+      en: 'Beirut, between the Mediterranean, reconstruction and memory',
     },
     center: [33.8938, 35.5018],
     zoom: 13,
@@ -137,21 +155,54 @@ export const SEED_ZONES: DramaturgicalZone[] = [
       it: 'la vita quotidiana a Beirut tra strade, caffè, cantieri e luoghi che chiedono di essere raccontati',
       en: 'everyday life in Beirut between streets, cafés, construction sites and places asking to be told',
     },
-    presets: [
-      {
-        label: 'IT · Hamra', lang: 'it',
-        text: 'A Hamra, la sera, i tavolini invadono il marciapiede e le lingue si mescolano. La città che ricostruisce si riconosce da come occupa la strada: chi resta, chi torna, chi passa.',
-      },
-      {
-        label: 'EN · the port', lang: 'en',
-        text: 'Near the port the sea is still the same sea, but the street no longer leads to it the way it used to. I keep the old route in my memory; I want to know who walks it now.',
-      },
-      {
-        label: 'FR · la mémoire du quartier', lang: 'fr',
-        text: 'Dans mon quartier, les façades gardent les traces des années. On dirait que la ville se souvient à voix basse: chaque fissure est une date, chaque balcon une histoire.',
-      },
+    presets: [],
+    closed: true,
+    curator: {
+      it: 'Progetto editoriale a cura di Lorenzo Trombetta',
+      en: 'Editorial project curated by Lorenzo Trombetta',
+    },
+    suggestedThemes: [
+      'varco_aperto_chiuso_informale',
+      'varco_chi_ha_abitato',
+      'scala_scheda',
+      'parking_mode',
+      'confine_sopra_testa',
     ],
   },
+  {
+    id: 'damasco',
+    name: 'Damasco',
+    label: 'Damasco',
+    status: 'active',
+    city: 'Damasco',
+    origin: 'curated',
+    focus: {
+      it: 'Damasco, crocevia millenario nello spazio euro-asiatico',
+      en: 'Damascus, a millennial crossroads in the Euro-Asian space',
+    },
+    center: [33.5111, 36.3064],
+    zoom: 13,
+    themeHint: {
+      it: 'la città storica, i quartieri, il potere, le minoranze e la memoria raccontati da chi ci abita',
+      en: 'the historic city, neighbourhoods, power, minorities and memory told by those who live there',
+    },
+    presets: [],
+    closed: true,
+    curator: {
+      it: 'Progetto editoriale a cura di Lorenzo Trombetta',
+      en: 'Editorial project curated by Lorenzo Trombetta',
+    },
+    suggestedThemes: [
+      'potere_e_continuita',
+      'quartieri_e_periferia',
+      'minoranze_e_mosaico',
+      'acqua_e_barada',
+      'memoria_e_carcere',
+      'patrimonio_e_ricostruzione',
+      'confini_e_geopolitica',
+    ],
+  },
+
 ]
 
 const SEED_IDS = new Set(SEED_ZONES.map((zone) => zone.id))
@@ -182,7 +233,7 @@ const MAX_NAME = 60
 const MAX_COPY = 160
 
 /** Returns an error code understood by the UI, or null when valid. */
-export function validateZoneInput(input: PilotZoneInput): 'name' | 'city' | 'focus' | 'center' | 'zoom' | null {
+export function validateZoneInput(input: PilotZoneInput): 'name' | 'city' | 'focus' | 'center' | 'zoom' | 'geometry' | 'color' | null {
   if (input.name.trim().length < 2 || input.name.trim().length > MAX_NAME) return 'name'
   if (input.city.trim().length < 2 || input.city.trim().length > MAX_NAME) return 'city'
   if (input.focusIt.trim().length < 4 || input.focusEn.trim().length < 4) return 'focus'
@@ -191,6 +242,12 @@ export function validateZoneInput(input: PilotZoneInput): 'name' | 'city' | 'foc
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return 'center'
   const zoom = Number(input.zoom)
   if (!Number.isFinite(zoom) || zoom < 1 || zoom > 19) return 'zoom'
+  if (input.geometry !== undefined && input.geometry !== null) {
+    if (!sanitizeZoneGeometry(input.geometry)) return 'geometry'
+  }
+  if (input.color !== undefined && input.color !== null && input.color !== '') {
+    if (typeof input.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(input.color.trim())) return 'color'
+  }
   return null
 }
 
@@ -203,6 +260,16 @@ export function createPilotZone(input: PilotZoneInput): DramaturgicalZone {
   const focusEn = input.focusEn.trim().slice(0, MAX_COPY)
   const themeIt = input.themeIt.trim().slice(0, MAX_COPY) || focusIt
   const themeEn = input.themeEn.trim().slice(0, MAX_COPY) || focusEn
+  const geometry = input.geometry ? sanitizeZoneGeometry(input.geometry) ?? undefined : undefined
+  const semanticThemes = Array.isArray(input.themes)
+    ? [...new Set(input.themes
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim().slice(0, 60))
+      .filter(Boolean))].slice(0, 8)
+    : []
+  const color = typeof input.color === 'string' && /^#[0-9a-f]{6}$/i.test(input.color.trim())
+    ? input.color.trim().toLowerCase()
+    : undefined
   return {
     id: makeZoneId(name),
     name,
@@ -215,6 +282,10 @@ export function createPilotZone(input: PilotZoneInput): DramaturgicalZone {
     zoom: Math.round(Number(input.zoom)),
     themeHint: { it: themeIt, en: themeEn },
     presets: [],
+    ...(geometry ? { geometry } : {}),
+    ...(semanticThemes.length > 0 ? { semanticThemes } : {}),
+    ...(color ? { color } : {}),
+    ...(input.closed === true ? { closed: true } : {}),
     createdAt: new Date().toISOString(),
   }
 }
@@ -278,7 +349,9 @@ export function savePilotMode(on: boolean, storage: WriteStorage | null | undefi
 }
 
 export function zoneById(zones: DramaturgicalZone[], id: string): DramaturgicalZone {
-  return zones.find((zone) => zone.id === id) ?? zones[0]!
+  return zones.find((zone) => zone.id === id)
+    ?? zones.find((zone) => zone.status === 'active')
+    ?? zones[0]!
 }
 
 /** Remember the DZ the pilot was working in, so a reload returns to it. */
@@ -286,7 +359,7 @@ export function loadActiveZoneId(storage: ReadStorage | null | undefined, zones:
   if (!storage) return null
   try {
     const saved = storage.getItem(ACTIVE_ZONE_KEY)
-    return saved && zones.some((zone) => zone.id === saved) ? saved : null
+    return saved && zones.some((zone) => zone.id === saved && zone.status === 'active') ? saved : null
   } catch {
     return null
   }

@@ -218,7 +218,7 @@ export default function StatePanel(props: StatePanelProps) {
             <>
               <span className="au-media-label">{t.foregroundLabel}</span>
               <ol className="au-state-list">
-                {foreground.slice(0, 8).map((story) => (
+                {foreground.slice(0, 4).map((story) => (
                   <li key={story.storyId}>
                     <button type="button" className="au-state-story" onClick={() => onSelectStory(story.storyId)}>
                       <span className="au-state-weight" aria-hidden="true">

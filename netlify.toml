@@ -18,6 +18,11 @@
 
 # Stories + Dramaturgical Zones + cities: Netlify Blobs.
 [[redirects]]
+  from = "/api/curator"
+  to = "/.netlify/functions/curator"
+  status = 200
+
+[[redirects]]
   from = "/api/story"
   to = "/.netlify/functions/story"
   status = 200
@@ -58,6 +63,18 @@
 [[redirects]]
   from = "/api/telemetry"
   to = "/.netlify/functions/telemetry"
+  status = 200
+
+# Optional open-source LLM reasoning proxy (OpenAI-compatible endpoint).
+[[redirects]]
+  from = "/api/llm"
+  to = "/.netlify/functions/llm"
+  status = 200
+
+# Same-origin geocoding proxy (Photon, fixed upstream host).
+[[redirects]]
+  from = "/api/geocode"
+  to = "/.netlify/functions/geocode"
   status = 200
 
 # Single-page app: every path serves the app.

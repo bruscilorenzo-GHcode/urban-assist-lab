@@ -46,6 +46,14 @@ describe('shareable state URLs', () => {
     expect(parseUrlParams(serializeUrlParams(parsed)).fabric).toEqual(parsed.fabric)
   })
 
+  it('enables the fabric when any fabric parameter is present (MUSI-CO pilot link)', () => {
+    const parsed = parseUrlParams('?dz=beirut&fm=filaments&fo=55&cur=35&th=10&hal=40')
+    expect(parsed.fabric.on).toBe(true)
+    expect(parsed.fabric.mode).toBe('filaments')
+    expect(parsed.fabric.opacity).toBe(0.55)
+    expect(parseUrlParams('?dz=beirut&fab=0&fm=filaments').fabric.on).toBeUndefined()
+  })
+
   it('builds the same keys for the server request plus the UI language', () => {
     const params = new URLSearchParams(stateRequestParams({
       dz: 'dz_test_01',

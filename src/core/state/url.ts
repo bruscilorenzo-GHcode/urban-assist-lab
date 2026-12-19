@@ -94,8 +94,10 @@ export function parseUrlParams(search: string): UrlParams {
   const thicknessRaw = Number(params.get('th'))
   const haloRaw = Number(params.get('hal'))
   const palette = params.get('pal')
+  const fabricParamPresent = ['fm', 'fo', 'pal', 'cur', 'th', 'hal'].some((key) => params.get(key) !== null)
+  const fabricOn = params.get('fab') === '1' || (params.get('fab') !== '0' && fabricParamPresent)
   const fabric: UrlFabricParams = {
-    ...(params.get('fab') === '1' ? { on: true } : {}),
+    ...(fabricOn ? { on: true } : {}),
     ...(params.get('fm') === 'field' || params.get('fm') === 'filaments' ? { mode: params.get('fm') as 'field' | 'filaments' } : {}),
     ...(Number.isFinite(opacityRaw) && params.get('fo') !== null ? { opacity: Math.min(1, Math.max(0, opacityRaw / 100)) } : {}),
     ...(palette && /^[a-z0-9_]{2,30}$/.test(palette) ? { palette } : {}),

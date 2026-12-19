@@ -12,7 +12,7 @@ function withColors(colors: string[]): ProjectPack {
 
 describe('project packs · data, validation, export/import', () => {
   it('ships seed packs that all validate, including the derived one', () => {
-    expect(SEED_PACKS.map((pack) => pack.id)).toEqual(['scicli_demo', 'beirut_demo', 'napoli_est_demo'])
+    expect(SEED_PACKS.map((pack) => pack.id)).toEqual(['scicli_demo', 'beirut_demo', 'damasco_demo', 'napoli_est_demo'])
     for (const pack of SEED_PACKS) {
       const parsed = parseProjectPack(JSON.parse(serializePack(pack)))
       expect(parsed.ok, pack.id).toBe(true)

@@ -30,7 +30,7 @@ describe('emergent state · server-side model', () => {
     expect(context.map((story) => story.storyId).sort()).toEqual(['st_tv04', 'st_tv06'])
     expect(Math.max(...context.map((story) => story.weight))).toBeLessThan(Math.min(...foreground.map((story) => story.weight)))
     expect(filtered.resolvedFilter.matchMode).toBe('lexical+entities')
-    expect(filtered.resolvedFilter.notes?.join(' ')).toContain('nessun embedding')
+    expect(filtered.resolvedFilter.notes?.join(' ')).toContain('somiglianza semantica locale')
   })
 
   it('combines theme AND text AND event, never overwriting one with another', () => {
@@ -78,7 +78,7 @@ describe('emergent state · server-side model', () => {
     expect(event.coverage.matched).toBe(3)
   })
 
-  it('builds a fabric with weighted edges and an explicit semantic gap', () => {
+  it('builds a fabric with weighted edges and local semantic similarity', () => {
     const ordinary = state({ kind: 'free' })
     expect(ordinary.fabric.modes).toEqual(['filaments', 'field'])
     expect(ordinary.fabric.excludedModes).toEqual(['weave'])
@@ -86,8 +86,12 @@ describe('emergent state · server-side model', () => {
     expect(ordinary.fabric.edges.every((edge) => edge.band === 'foreground')).toBe(true)
     expect(ordinary.fabric.edges.every((edge) => edge.explanation.length > 3)).toBe(true)
     const semantic = ordinary.fabric.relations.find((relation) => relation.type === 'semantic')
-    expect(semantic?.available).toBe(false)
-    expect(semantic?.reason).toBe('no_embeddings')
+    expect(semantic).toBeDefined()
+    expect(semantic?.reason).toBeUndefined()
+    for (const node of ordinary.fabric.nodes) {
+      expect(node.label).toBeTruthy()
+      expect(node.label).not.toMatch(/^gr_r\d_/)
+    }
     expect(ordinary.fabric.zones.length).toBeGreaterThan(0)
 
     const filtered = state({ kind: 'theme', themeId: 'acqua' })

@@ -38,6 +38,10 @@ export interface StateStory {
   geo: { index: string; res: number } | null
   author_pseudonym: string
   media: Array<{ kind: string; caption?: string; timeline?: string }>
+  /** Sub-area/place label entered by the narrator. */
+  area?: string
+  /** Dominant themes entered by the narrator (suggested ids or free text). */
+  themes?: string[]
 }
 
 export interface ComputeInput {
@@ -72,6 +76,87 @@ function activeText(query: Query): string {
 
 function activeEventId(query: Query): string | undefined {
   return query.kind === 'event' ? query.eventId : query.kind === 'free' ? query.eventId : undefined
+}
+
+const SEMANTIC_MIN = 0.09
+
+function storyPlaceLabel(story: StateStory): string {
+  const area = typeof story.area === 'string' ? story.area.trim() : ''
+  if (area) return area.slice(0, 60)
+  const lines = story.text.split('\n').map((line) => line.trim()).filter(Boolean)
+  for (const line of lines) {
+    if (/^\d+[.)]\s/.test(line)) continue
+    const parts = line.split(',').map((part) => part.trim()).filter(Boolean)
+    if (parts.length >= 2 && line.length <= 200) {
+      const place = parts.slice(1, 3).join(', ').replace(/[.;]+$/, '').trim()
+      if (place) return place.slice(0, 60)
+    }
+    if (line.length >= 3) return line.slice(0, 48)
+  }
+  return story.id.slice(0, 12)
+}
+
+function foldTheme(value: string): string {
+  return value.trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
+}
+
+function sharedAuthoredThemes(left: StateStory, right: StateStory): string[] {
+  const rightSet = new Set((right.themes ?? []).map(foldTheme).filter(Boolean))
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const value of left.themes ?? []) {
+    const key = foldTheme(value)
+    if (!key || !rightSet.has(key) || seen.has(key)) continue
+    seen.add(key)
+    out.push(value.trim())
+  }
+  return out
+}
+
+const AREA_STOPWORDS = new Set(['the', 'and', 'del', 'della', 'dei', 'degli', 'delle', 'di', 'da', 'in', 'a', 'e', 'il', 'lo', 'la', 'le', 'i', 'gli', 'un', 'una', 'of', 'near', 'via'])
+
+function areaTokens(value: string): Set<string> {
+  return new Set(value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 4 && !AREA_STOPWORDS.has(token)))
+}
+
+function areasOverlap(left: string, right: string): boolean {
+  if (!left || !right) return false
+  if (left.trim().toLowerCase() === right.trim().toLowerCase()) return true
+  const a = areaTokens(left)
+  for (const token of areaTokens(right)) if (a.has(token)) return true
+  return false
+}
+
+function semanticSimilarity(
+  left: StoryTextIndex,
+  right: StoryTextIndex,
+  frequency: Map<string, number>,
+  corpusSize: number,
+): number {
+  if (left.tokens.size === 0 || right.tokens.size === 0) return 0
+  const weight = (token: string): number => {
+    const df = frequency.get(token) ?? 0
+    return Math.log((corpusSize + 1) / (df + 1)) + 1
+  }
+  let dot = 0
+  let leftNorm = 0
+  let rightNorm = 0
+  for (const token of left.tokens) {
+    const w = weight(token)
+    leftNorm += w * w
+    if (right.tokens.has(token)) dot += w * weight(token)
+  }
+  for (const token of right.tokens) {
+    const w = weight(token)
+    rightNorm += w * w
+  }
+  return dot / Math.sqrt(leftNorm * rightNorm || 1)
 }
 
 function requestedYear(query: Query, calendar: CalendarSnapshot): number | undefined {
@@ -125,8 +210,8 @@ export function computeState(input: ComputeInput): State {
 
   const notes: string[] = []
   notes.push(lang === 'en'
-    ? 'lexical + entity fallback: no embeddings configured; captions and timelines included, audio transcriptions excluded'
-    : 'fallback lessicale + entità: nessun embedding configurato; didascalie e timeline incluse, trascrizioni audio escluse')
+    ? 'lexical + entity fallback + local lexical-semantic similarity; captions and timelines included, audio transcriptions excluded'
+    : 'fallback lessicale + entità + somiglianza semantica locale; didascalie e timeline incluse, trascrizioni audio escluse')
   if (themeId && !theme) notes.push(lang === 'en' ? `theme ${themeId} not declared in this pack` : `tema ${themeId} non dichiarato in questo pack`)
   if (eventId && !event) notes.push(lang === 'en' ? `event ${eventId} not in this territory calendar` : `evento ${eventId} non nel calendario di questo territorio`)
 
@@ -153,8 +238,15 @@ export function computeState(input: ComputeInput): State {
   const details: Detail[] = stories.map((story, position) => {
     const index = indexes[position]!
     const themeScores = new Map<string, { score: number; matched: string[] }>()
+    const authoredThemes = new Set((story.themes ?? []).map(foldTheme).filter(Boolean))
     for (const candidate of pack.themes) {
-      themeScores.set(candidate.id, matchTheme(themeVocabulary(candidate), index))
+      const textMatch = matchTheme(themeVocabulary(candidate), index)
+      const authored = authoredThemes.has(foldTheme(candidate.id))
+        || authoredThemes.has(foldTheme(candidate.label.it))
+        || authoredThemes.has(foldTheme(candidate.label.en))
+      themeScores.set(candidate.id, authored
+        ? { score: Math.max(1, textMatch.score), matched: [...new Set([...textMatch.matched, candidate.label[lang]])] }
+        : textMatch)
     }
     const textMatch = textActive ? matchText(text, index, documentFrequency, corpusSize) : { score: 1, matched: [] }
     const activeThemeMatch = themeActive ? themeScores.get(theme.id) ?? { score: 0, matched: [] } : { score: 1, matched: [] }
@@ -210,6 +302,7 @@ export function computeState(input: ComputeInput): State {
       themeIds,
       matchedTerms: detail.matchedTerms.slice(0, 8),
       excerpt: detail.story.text.slice(0, 140),
+      label: storyPlaceLabel(detail.story),
       noGeo: detail.point === null,
     })
   }
@@ -248,21 +341,48 @@ export function computeState(input: ComputeInput): State {
           add('proximity', weight, explainEdge({ type: 'proximity', meters, radiusM: pack.fabric.proximityMeters }, lang))
         }
       }
+      const leftArea = left.story.area?.trim() ?? ''
+      const rightArea = right.story.area?.trim() ?? ''
+      const sameArea = leftArea.length > 1 && rightArea.length > 1 && areasOverlap(leftArea, rightArea)
       if (left.cell && right.cell && left.cell === right.cell) {
-        add('place', 0.9, explainEdge({ type: 'place', cell: left.cell }, lang))
+        add('place', 0.9, explainEdge({ type: 'place', cell: left.cell, ...(sameArea ? { place: leftArea } : {}) }, lang))
+      } else if (sameArea) {
+        add('place', 0.85, explainEdge({ type: 'place', place: leftArea }, lang))
       }
       const sharedTerms = [...left.index.tokens].filter((token) => right.index.tokens.has(token))
       const sharedEntities = [...left.index.entities].filter((entity) => right.index.entities.has(entity))
       if (sharedTerms.length >= 2 || sharedEntities.length >= 1) {
-        const weight = Math.min(1, 0.3 + sharedTerms.length * 0.12 + (sharedEntities.length ? 0.15 : 0))
+        const weight = Math.min(0.85, 0.28 + Math.log1p(sharedTerms.length) * 0.12 + (sharedEntities.length ? 0.12 : 0))
         add('cooccurrence', weight, explainEdge({ type: 'cooccurrence', sharedTerms: [...sharedEntities, ...sharedTerms].slice(0, 4) }, lang))
       }
       const leftThemes = [...left.themeScores.entries()].filter(([, value]) => value.score > 0).map(([id]) => id)
       const rightThemes = new Set([...right.themeScores.entries()].filter(([, value]) => value.score > 0).map(([id]) => id))
       const sharedThemes = leftThemes.filter((id) => rightThemes.has(id))
-      if (sharedThemes.length) {
-        const labels = sharedThemes.slice(0, 3).map((id) => localizedTheme(themesById.get(id), lang)).filter(Boolean)
-        add('topic', Math.min(1, 0.4 + sharedThemes.length * 0.2), explainEdge({ type: 'topic', sharedThemes: labels }, lang))
+      const topicLabels: string[] = []
+      const seenTopic = new Set<string>()
+      const pushTopic = (label: string) => {
+        const key = label.trim().toLowerCase()
+        if (!key || seenTopic.has(key)) return
+        seenTopic.add(key)
+        topicLabels.push(label)
+      }
+      for (const id of sharedThemes.slice(0, 3)) {
+        const label = localizedTheme(themesById.get(id), lang)
+        if (label) pushTopic(label)
+      }
+      for (const authored of sharedAuthoredThemes(left.story, right.story)) {
+        const packTheme = pack.themes.find((candidate) =>
+          foldTheme(candidate.id) === foldTheme(authored)
+          || foldTheme(candidate.label.it) === foldTheme(authored)
+          || foldTheme(candidate.label.en) === foldTheme(authored))
+        pushTopic(packTheme ? localizedTheme(packTheme, lang) : authored)
+      }
+      if (topicLabels.length) {
+        add('topic', Math.min(1, 0.4 + topicLabels.length * 0.2), explainEdge({ type: 'topic', sharedThemes: topicLabels.slice(0, 4) }, lang))
+      }
+      const similarity = semanticSimilarity(left.index, right.index, documentFrequency, corpusSize)
+      if (similarity >= SEMANTIC_MIN) {
+        add('semantic', Math.min(1, 0.3 + similarity), explainEdge({ type: 'semantic', similarity }, lang))
       }
       if (left.story.author_pseudonym && left.story.author_pseudonym === right.story.author_pseudonym) {
         add('author_community', 0.75, explainEdge({ type: 'author_community' }, lang))
@@ -271,43 +391,70 @@ export function computeState(input: ComputeInput): State {
   }
 
   const sorted = candidates.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))
+  const queues = new Map<RelationType, FabricEdge[]>()
+  for (const edge of sorted) {
+    const list = queues.get(edge.type) ?? []
+    list.push(edge)
+    queues.set(edge.type, list)
+  }
+  const orderedTypes = [...queues.keys()].sort((a, b) => (queues.get(b)![0]?.weight ?? 0) - (queues.get(a)![0]?.weight ?? 0))
   const perNode = new Map<string, number>()
   const edges: FabricEdge[] = []
-  for (const edge of sorted) {
-    if (edges.length >= MAX_EDGES) break
-    const leftCount = perNode.get(edge.from) ?? 0
-    const rightCount = perNode.get(edge.to) ?? 0
-    if (leftCount >= MAX_EDGES_PER_NODE || rightCount >= MAX_EDGES_PER_NODE) continue
-    edges.push(edge)
-    perNode.set(edge.from, leftCount + 1)
-    perNode.set(edge.to, rightCount + 1)
+  let progress = true
+  while (edges.length < MAX_EDGES && progress) {
+    progress = false
+    for (const type of orderedTypes) {
+      const queue = queues.get(type)!
+      while (queue.length > 0 && edges.length < MAX_EDGES) {
+        const edge = queue.shift()!
+        const leftCount = perNode.get(edge.from) ?? 0
+        const rightCount = perNode.get(edge.to) ?? 0
+        if (leftCount >= MAX_EDGES_PER_NODE || rightCount >= MAX_EDGES_PER_NODE) continue
+        edges.push(edge)
+        perNode.set(edge.from, leftCount + 1)
+        perNode.set(edge.to, rightCount + 1)
+        progress = true
+        break
+      }
+      if (edges.length >= MAX_EDGES) break
+    }
   }
 
-  const zoneMap = new Map<string, Omit<FabricZone, 'explanation'>>()
+  const zoneMap = new Map<string, { cell: string; center: [number, number]; count: number; weight: number; labels: string[] }>()
   for (const detail of details) {
     if (!detail.qualify || !detail.point || !detail.cell) continue
+    const label = nodeByStory.get(detail.story.id)?.label ?? storyPlaceLabel(detail.story)
     const current = zoneMap.get(detail.cell)
     if (current) {
       current.count += 1
       current.weight = Number(Math.max(current.weight, detail.weight).toFixed(3))
+      if (label && !current.labels.includes(label)) current.labels.push(label)
     } else {
       zoneMap.set(detail.cell, {
         cell: detail.cell,
         center: detail.point,
         count: 1,
         weight: Number(detail.weight.toFixed(3)),
+        labels: label ? [label] : [],
       })
     }
   }
-  const zones = [...zoneMap.values()]
+  const zones: FabricZone[] = [...zoneMap.values()]
     .sort((a, b) => b.count - a.count || b.weight - a.weight)
     .slice(0, 24)
-    .map((zone) => ({
-      ...zone,
-      explanation: lang === 'en'
-        ? `${zone.count} relevant ${zone.count === 1 ? 'story' : 'stories'} in cell ${zone.cell}`
-        : `${zone.count} storie rilevanti nella cella ${zone.cell}`,
-    }))
+    .map((zone) => {
+      const label = zone.labels.slice(0, 2).join(' · ') || (lang === 'en' ? 'Place' : 'Luogo')
+      return {
+        cell: zone.cell,
+        center: zone.center,
+        count: zone.count,
+        weight: zone.weight,
+        label,
+        explanation: lang === 'en'
+          ? `${zone.count} relevant ${zone.count === 1 ? 'story' : 'stories'} in ${label}`
+          : `${zone.count} storie rilevanti in ${label}`,
+      }
+    })
 
   const suggestions: ThemeSuggestion[] = []
   if (matched === 0) {
@@ -329,9 +476,6 @@ export function computeState(input: ComputeInput): State {
   if (edges.length === 0) degradedReasons.push('no_edges')
 
   const relations = RELATION_TYPES.map((type) => {
-    if (type === 'semantic') {
-      return { type, available: false, count: 0, reason: 'no_embeddings' }
-    }
     const count = edges.filter((edge) => edge.type === type).length
     return { type, available: count > 0, count }
   })

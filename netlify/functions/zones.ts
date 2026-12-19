@@ -45,6 +45,10 @@ function normalize(raw: Partial<PilotZoneInput>): PilotZoneInput {
     lat: typeof raw.lat === 'number' || typeof raw.lat === 'string' ? raw.lat : Number.NaN,
     lon: typeof raw.lon === 'number' || typeof raw.lon === 'string' ? raw.lon : Number.NaN,
     zoom: typeof raw.zoom === 'number' || typeof raw.zoom === 'string' ? raw.zoom : Number.NaN,
+    ...(raw.geometry ? { geometry: raw.geometry } : {}),
+    ...(Array.isArray(raw.themes) ? { themes: raw.themes } : {}),
+    ...(typeof raw.color === 'string' ? { color: raw.color } : {}),
+    ...(typeof raw.closed === 'boolean' ? { closed: raw.closed } : {}),
   }
 }
 
@@ -78,6 +82,12 @@ export default async (req: Request, _ctx: Context): Promise<Response> => {
         focusEn: scrubText(input.focusEn).text.trim(),
         themeIt: scrubText(input.themeIt).text.trim(),
         themeEn: scrubText(input.themeEn).text.trim(),
+        ...(input.geometry ? { geometry: input.geometry } : {}),
+        ...(Array.isArray(input.themes)
+          ? { themes: input.themes.map((value) => scrubText(String(value)).text.trim()).filter(Boolean).slice(0, 8) }
+          : {}),
+        ...(typeof input.color === 'string' ? { color: input.color } : {}),
+        ...(typeof input.closed === 'boolean' ? { closed: input.closed } : {}),
       }
       const invalid = validateZoneInput(clean)
       if (invalid) return json(400, { error: invalid })

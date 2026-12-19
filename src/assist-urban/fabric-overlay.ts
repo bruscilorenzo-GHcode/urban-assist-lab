@@ -7,6 +7,8 @@
 
 import * as L from 'leaflet'
 import { RELATION_TYPES, type FabricConfig, type State } from '../core/state/types.js'
+import { edgeGradientStops, mixHexColors } from './filament-palette'
+import { placeLabelForLang, type MapLang } from './map-places'
 
 export interface FabricPick {
   kind: 'node' | 'edge' | 'zone'
@@ -64,6 +66,8 @@ export class FabricOverlay {
   private readonly onPick: (pick: FabricPick) => void
   private state: State | null = null
   private config: FabricConfig | null = null
+  private storyColors: Record<string, string[]> = {}
+  private mapLanguage: MapLang = 'both'
   private hover: HoverState | null = null
   private frame: number | null = null
   private destroyed = false
@@ -136,6 +140,16 @@ export class FabricOverlay {
     this.schedule()
   }
 
+  setStoryColors(colors: Record<string, string[]>): void {
+    this.storyColors = colors
+    this.schedule()
+  }
+
+  setMapLanguage(lang: MapLang): void {
+    this.mapLanguage = lang
+    this.schedule()
+  }
+
   destroy(): void {
     this.destroyed = true
     if (this.frame !== null) cancelAnimationFrame(this.frame)
@@ -178,7 +192,11 @@ export class FabricOverlay {
       for (const zone of state.fabric.zones) {
         const point = map.latLngToContainerPoint(zone.center)
         const radius = Math.max(8, metersToPixels(map, config.fieldBandMeters, zone.center[0]))
-        const color = palette[Math.min(palette.length - 1, 1)] ?? palette[0]!
+        const cellColors = state.fabric.nodes
+          .filter((node) => node.cell === zone.cell)
+          .map((node) => this.storyColors[node.storyId]?.[0])
+          .filter((color): color is string => typeof color === 'string' && color.length > 0)
+        const color = mixHexColors(cellColors) ?? palette[Math.min(palette.length - 1, 1)] ?? palette[0]!
         const alpha = config.opacity * (0.18 + 0.22 * zone.weight)
         const gradient = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius)
         gradient.addColorStop(0, toRgba(color, alpha))
@@ -196,7 +214,18 @@ export class FabricOverlay {
       const to = nodePoint.get(edge.to)
       if (!from || !to) continue
       const typeIndex = Math.max(0, RELATION_TYPES.indexOf(edge.type))
-      const color = palette[typeIndex % palette.length] ?? palette[0]!
+      const fallback = palette[typeIndex % palette.length] ?? palette[0]!
+      const fromPalette = this.storyColors[edge.from]
+      const toPalette = this.storyColors[edge.to]
+      const stops = edgeGradientStops(fromPalette, toPalette, fallback)
+      let stroke: string | CanvasGradient
+      if (fromPalette?.length || toPalette?.length) {
+        const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y)
+        for (const [stop, color] of stops) gradient.addColorStop(stop, color)
+        stroke = gradient
+      } else {
+        stroke = fallback
+      }
       const dim = edge.band === 'context' ? 0.28 : 1
       const alpha = config.opacity * dim * (0.18 + 0.62 * edge.weight)
       const width = 0.6 + 2.4 * edge.weight * config.thickness
@@ -209,26 +238,30 @@ export class FabricOverlay {
       const hovered = this.hover?.kind === 'edge' && this.hover.id === edge.id
 
       if (config.halo > 0 || hovered) {
-        ctx.strokeStyle = toRgba(color, Math.min(1, alpha * (hovered ? 0.5 : 0.22)))
+        ctx.globalAlpha = Math.min(1, alpha * (hovered ? 0.5 : 0.22))
+        ctx.strokeStyle = stroke
         ctx.lineWidth = width + (hovered ? 6 : 3) * Math.max(0.2, config.halo)
         ctx.beginPath()
         ctx.moveTo(from.x, from.y)
         ctx.quadraticCurveTo(cx, cy, to.x, to.y)
         ctx.stroke()
       }
-      ctx.strokeStyle = toRgba(color, hovered ? Math.min(1, alpha + 0.35) : alpha)
+      ctx.globalAlpha = hovered ? Math.min(1, alpha + 0.35) : alpha
+      ctx.strokeStyle = stroke
       ctx.lineWidth = width + (hovered ? 1.5 : 0)
       ctx.beginPath()
       ctx.moveTo(from.x, from.y)
       ctx.quadraticCurveTo(cx, cy, to.x, to.y)
       ctx.stroke()
+      ctx.globalAlpha = 1
     }
 
     for (const node of state.fabric.nodes) {
       const point = nodePoint.get(node.storyId)
       if (!point) continue
       const foreground = node.band === 'foreground'
-      const color = foreground ? palette[0]! : palette[palette.length - 1] ?? palette[0]!
+      const storyPalette = this.storyColors[node.storyId]
+      const color = storyPalette?.[0] ?? (foreground ? palette[0]! : palette[palette.length - 1] ?? palette[0]!)
       const radius = foreground
         ? 3.5 + 5.5 * node.weight * config.nodeScale
         : 2 + 2.5 * node.weight * config.nodeScale
@@ -260,10 +293,10 @@ export class FabricOverlay {
     } else if (showZoomLabels) {
       ctx.font = '9px "IBM Plex Mono", ui-monospace, monospace'
       ctx.fillStyle = 'rgba(28,27,24,0.7)'
-      for (const node of state.fabric.nodes.slice(0, 10)) {
+      for (const node of state.fabric.nodes.slice(0, 12)) {
         if (node.band !== 'foreground') continue
         const point = nodePoint.get(node.storyId)
-        const label = node.matchedTerms[0]
+        const label = placeLabelForLang(node.label || node.matchedTerms[0] || '', this.mapLanguage).slice(0, 52)
         if (!point || !label) continue
         ctx.fillText(label, point.x + 7, point.y - 6)
       }
@@ -282,7 +315,7 @@ export class FabricOverlay {
         return {
           kind: 'node',
           id: node.storyId,
-          title: node.band === 'foreground' ? node.storyId : `${node.storyId} · context`,
+          title: placeLabelForLang(node.label, this.mapLanguage) || node.storyId,
           body: `${langLabel(node.band)} · ${node.matchedTerms.length ? node.matchedTerms.join(', ') : 'weight ' + node.weight.toFixed(2)}`,
           storyId: node.storyId,
         }
@@ -327,7 +360,7 @@ export class FabricOverlay {
         return {
           kind: 'zone',
           id: zone.cell,
-          title: zone.cell,
+          title: placeLabelForLang(zone.label, this.mapLanguage) || zone.cell,
           body: zone.explanation,
         }
       }

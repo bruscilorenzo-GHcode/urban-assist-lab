@@ -6,6 +6,8 @@
  *           the delete token is never returned.
  *  DELETE { id, dz, token } — the author (the browser that holds the token)
  *           removes their own story, with its media, from Blobs.
+ *           A project curator holding the server-side CURATOR_TOKEN env value
+ *           may remove any story from the curated corpus.
  *
  *  Only the sanitised record is stored: scrubbed text, anonymous cell (or no
  *  geo), pseudonym and opaque media ids. Exact coordinates never reach Blobs. */
@@ -29,6 +31,11 @@ const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
+}
+
+function curatorSecret(): string {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  return proc?.env?.CURATOR_TOKEN?.trim() ?? ''
 }
 
 function makeDeleteToken(): string {
@@ -63,17 +70,23 @@ export default async (req: Request, _ctx: Context): Promise<Response> => {
 
   if (req.method === 'DELETE') {
     try {
-      const body = await req.json() as { id?: unknown; dz?: unknown; token?: unknown }
+      const body = await req.json() as { id?: unknown; dz?: unknown; token?: unknown; curatorToken?: unknown }
       const id = typeof body.id === 'string' ? body.id : ''
       const dz = normalizeDz(body.dz)
       const token = typeof body.token === 'string' ? body.token : ''
-      if (!/^st_[a-f0-9]{16}$/.test(id) || !dz || !token) return json(400, { error: 'id, dz and token required' })
+      const curatorToken = typeof body.curatorToken === 'string' ? body.curatorToken : ''
+      if (!/^st_[a-f0-9]{16}$/.test(id) || !dz || (!token && !curatorToken)) {
+        return json(400, { error: 'id, dz and token required' })
+      }
       const store = getStore(STORIES_STORE, { consistency: 'strong' })
       const listed = await store.list({ prefix: storyPrefix(dz) })
       const key = listed.blobs.map((blob) => blob.key).find((candidate) => candidate.endsWith(`:${id}`))
       if (!key) return json(404, { error: 'story not found' })
       const stored = await store.get(key, { type: 'json' }) as StoredStory | null
-      if (!stored || !stored.editToken || stored.editToken !== token) {
+      const authorOk = !!stored?.editToken && !!token && stored.editToken === token
+      const secret = curatorSecret()
+      const curatorOk = secret.length >= 8 && curatorToken === secret
+      if (!stored || (!authorOk && !curatorOk)) {
         return json(403, { error: 'not allowed' })
       }
       await store.delete(key)

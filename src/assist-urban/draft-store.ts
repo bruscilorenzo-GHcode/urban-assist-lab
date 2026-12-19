@@ -9,6 +9,8 @@ export const DRAFT_KEY_PREFIX = 'assist-urban.draft.v1:'
 export interface DraftFields {
   text: string
   lang: string
+  area: string
+  themes: string[]
   comparative: boolean
   geoMode: 'grid' | 'none'
   point: [number, number] | null
@@ -28,6 +30,8 @@ export function loadDraft(storage: ReadStorage | null | undefined, dz: string): 
     return {
       text: parsed.text,
       lang: typeof parsed.lang === 'string' ? parsed.lang : 'it',
+      area: typeof parsed.area === 'string' ? parsed.area.slice(0, 80) : '',
+      themes: Array.isArray(parsed.themes) ? parsed.themes.filter((value): value is string => typeof value === 'string').slice(0, 8) : [],
       comparative: parsed.comparative === true,
       geoMode: parsed.geoMode === 'none' ? 'none' : 'grid',
       point: Array.isArray(parsed.point) && parsed.point.length === 2

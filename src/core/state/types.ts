@@ -53,6 +53,8 @@ export interface FabricNode {
   matchedTerms: string[]
   /** First characters of the published (scrubbed) story, for the state list. */
   excerpt: string
+  /** Human place label (area entered by the narrator or derived from text); never a cell id. */
+  label: string
   noGeo: boolean
 }
 
@@ -72,7 +74,9 @@ export interface FabricZone {
   center: [number, number]
   count: number
   weight: number
-  /** Template justification (server-side), e.g. "4 relevant stories in cell …". */
+  /** Human place label(s) of the stories in this cell. */
+  label: string
+  /** Template justification (server-side). */
   explanation: string
 }
 

@@ -13,7 +13,43 @@ export interface GeoPoint {
 
 interface PhotonFeature {
   geometry?: { coordinates?: unknown }
-  properties?: { name?: string; city?: string; country?: string; state?: string }
+  properties?: {
+    name?: string; street?: string; district?: string; locality?: string
+    city?: string; country?: string; state?: string
+  }
+}
+
+export interface ReverseArea {
+  area: string
+  city: string
+  label: string
+}
+
+/** Reverse lookup via the same-origin /api/geocode proxy: returns a human
+ *  area label (district/locality/name + city) for the detected position. */
+export async function reverseGeocode(
+  lat: number,
+  lon: number,
+  fetcher: typeof fetch = fetch,
+): Promise<ReverseArea | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null
+  const url = `/api/geocode?reverse=1&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`
+  const response = await fetcher(url, { headers: { Accept: 'application/json' } })
+  if (!response.ok) return null
+  const data = await response.json() as { features?: PhotonFeature[] }
+  const properties = data.features?.[0]?.properties ?? {}
+  const primary = [properties.district, properties.locality, properties.name]
+    .map((value) => typeof value === 'string' ? value.trim() : '')
+    .find((value) => value.length > 0) ?? ''
+  const city = typeof properties.city === 'string' ? properties.city.trim() : ''
+  const area = primary || city
+  if (!area) return null
+  const labelArea = city && city.toLowerCase() !== area.toLowerCase() ? `${area}, ${city}` : area
+  return {
+    area: labelArea,
+    city,
+    label: [properties.name, properties.city, properties.state, properties.country].filter(Boolean).join(', '),
+  }
 }
 
 export async function geocodePlace(query: string, fetcher: typeof fetch = fetch): Promise<GeoPoint | null> {

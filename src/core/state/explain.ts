@@ -96,10 +96,12 @@ export function explainState(input: ExplanationInput): string {
 export interface EdgeFacts {
   type: string
   cell?: string | null
+  place?: string
   meters?: number
   sharedTerms?: string[]
   sharedThemes?: string[]
   radiusM?: number
+  similarity?: number
 }
 
 export function explainEdge(facts: EdgeFacts, lang: Lang): string {
@@ -110,6 +112,7 @@ export function explainEdge(facts: EdgeFacts, lang: Lang): string {
         ? `≈ ${Math.round((facts.meters ?? 0) / 10) * 10} m · proximity (radius ${facts.radiusM ?? 0} m)`
         : `≈ ${Math.round((facts.meters ?? 0) / 10) * 10} m · prossimità (raggio ${facts.radiusM ?? 0} m)`
     case 'place':
+      if (facts.place) return en ? `Shared place: ${facts.place}` : `Luogo condiviso: ${facts.place}`
       return en
         ? `Same anonymous cell ${facts.cell ?? '—'} · shared place`
         : `Stessa cella anonima ${facts.cell ?? '—'} · luogo condiviso`
@@ -125,6 +128,10 @@ export function explainEdge(facts: EdgeFacts, lang: Lang): string {
     }
     case 'author_community':
       return en ? 'Recurring pseudonym · same anonymous voice' : 'Pseudonimo ricorrente · stessa voce anonima'
+    case 'semantic':
+      return en
+        ? `Local semantic similarity ${(facts.similarity ?? 0).toFixed(2)} · lexical-semantic vectors`
+        : `Somiglianza semantica locale ${(facts.similarity ?? 0).toFixed(2)} · vettori lessico-semantici`
     default:
       return en ? 'Relation available' : 'Relazione disponibile'
   }

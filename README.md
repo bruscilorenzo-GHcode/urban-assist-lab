@@ -98,6 +98,7 @@ netlify/functions/
   media-upload.ts  GET/POST         /api/media-upload (chunked, resumable, Blobs)
   media.ts         GET              /api/media        (opaque-id read)
   transcribe.mts   POST             /api/groq/transcribe (optional Whisper)
+  llm.ts           GET/POST         /api/llm         (optional open-source reasoning proxy)
 tests/*.spec.ts                      Vitest (unit + API handlers + genericity)
 ```
 
@@ -134,6 +135,12 @@ npx netlify-cli deploy --prod
 ```
 
 - No database to provision: **Netlify Blobs** is the store.
+- Optional environment variables for the assisted-reasoning layer (`/api/llm`, open-source
+  OpenAI-compatible endpoints — vLLM, Ollama, TGI, …): **`LLM_BASE_URL`** (e.g.
+  `http://localhost:11434/v1`), **`LLM_MODEL`** (e.g. `llama3.3:70b`, `qwen2.5:72b-instruct`,
+  `mistral-small`, `deepseek-r1-distill-llama-70b`), **`LLM_API_KEY`** (optional for local
+  models), **`LLM_TIMEOUT_MS`** (optional). Without them the panel shows "not configured" and
+  nothing is sent. The layer is advisory only: it never edits records or publishes.
 - Optional environment variable: **`GROQ_API_KEY`** (voice transcription only; without it
   the voice channel reports "not configured" and other media keep working).
 - Blob stores used: `assist-urban-stories`, `assist-urban-zones`, `assist-urban-cities`,

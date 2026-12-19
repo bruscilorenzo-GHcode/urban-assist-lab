@@ -20,12 +20,15 @@ import { MAX_STORED_STORIES, newestFirst, normalizeDz, storyKey, storyPrefix } f
 const TEXT = 'La ciclabile si interrompe davanti al porto, con la bici finisco nel traffico. Chiama 514-555-0123, scrivi a mario@example.com'
 
 describe('dramaturgical zones', () => {
-  it('ships Scicli, Napoli Est and Beirut as curated zones and never Montréal', () => {
-    expect(SEED_ZONES.map((zone) => zone.id)).toEqual(['scicli', 'napoli_est', 'beirut'])
-    expect(SEED_ZONES.every((zone) => zone.status === 'active')).toBe(true)
+  it('keeps Beirut and Damasco active; Scicli and Napoli Est are coming soon', () => {
+    expect(SEED_ZONES.map((zone) => zone.id)).toEqual(['scicli', 'napoli_est', 'beirut', 'damasco'])
+    expect(SEED_ZONES.filter((zone) => zone.status === 'active').map((zone) => zone.id)).toEqual(['beirut', 'damasco'])
     expect(SEED_ZONES.every((zone) => zone.origin === 'curated')).toBe(true)
+    expect(SEED_ZONES.find((zone) => zone.id === 'beirut')).toMatchObject({ closed: true })
+    expect(SEED_ZONES.find((zone) => zone.id === 'beirut')?.curator?.it).toContain('Lorenzo Trombetta')
     expect(JSON.stringify(SEED_ZONES).toLowerCase()).not.toContain('montréal')
-    expect(mergeZones([]).map((zone) => zone.name)).toEqual(['Scicli', 'Napoli Est', 'Beirut'])
+    expect(mergeZones([]).map((zone) => zone.name)).toEqual(['Scicli', 'Napoli Est', 'Beirut', 'Damasco'])
+    expect(SEED_ZONES.find((zone) => zone.id === 'damasco')?.curator?.it).toContain('Lorenzo Trombetta')
   })
 
   it('drops a legacy Montréal zone from persisted pilot zones', () => {
@@ -65,8 +68,8 @@ describe('dramaturgical zones', () => {
     savePilotZones([{ ...SEED_ZONES[0]!, origin: 'curated' }, pilot], storage)
     const loaded = loadPilotZones(storage)
     expect(loaded.map((zone) => zone.id)).toEqual([pilot.id])
-    expect(mergeZones(loaded).map((zone) => zone.id)).toEqual(['scicli', 'napoli_est', 'beirut', pilot.id])
-    expect(zoneById(mergeZones(loaded), 'missing').id).toBe('scicli')
+    expect(mergeZones(loaded).map((zone) => zone.id)).toEqual(['scicli', 'napoli_est', 'beirut', 'damasco', pilot.id])
+    expect(zoneById(mergeZones(loaded), 'missing').id).toBe('beirut')
     saveActiveZoneId(pilot.id, storage)
     expect(loadActiveZoneId(storage, mergeZones(loaded))).toBe(pilot.id)
     expect(loadActiveZoneId(storage, SEED_ZONES)).toBeNull()
