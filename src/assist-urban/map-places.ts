@@ -10,6 +10,7 @@ export interface BeirutPlace {
   lat: number
   lng: number
   rank: 1 | 2
+  kind?: 'place' | 'street'
 }
 
 export const BEIRUT_PLACES: BeirutPlace[] = [
@@ -47,7 +48,7 @@ export const DAMASCUS_PLACES: BeirutPlace[] = [
   { en: 'Old City', ar: 'المدينة القديمة', lat: 33.5111, lng: 36.3064, rank: 1 },
   { en: 'Umayyad Mosque', ar: 'الجامع الأموي', lat: 33.5114, lng: 36.3066, rank: 1 },
   { en: 'Souq al-Hamidiyeh', ar: 'سوق الحميدية', lat: 33.5117, lng: 36.3058, rank: 2 },
-  { en: 'Straight Street', ar: 'الشارع المستقيم', lat: 33.5095, lng: 36.3120, rank: 1 },
+  { en: 'Straight Street', ar: 'الشارع المستقيم', lat: 33.5095, lng: 36.3120, rank: 1, kind: 'street' },
   { en: 'Bab Sharqi', ar: 'باب شرقي', lat: 33.5103, lng: 36.3156, rank: 1 },
   { en: 'Bab Tuma', ar: 'باب توما', lat: 33.5143, lng: 36.3146, rank: 1 },
   { en: 'Bab Musalla', ar: 'باب مصلى', lat: 33.5062, lng: 36.3005, rank: 2 },
@@ -78,7 +79,7 @@ export const DAMASCUS_PLACES: BeirutPlace[] = [
   { en: 'National Museum', ar: 'المتحف الوطني', lat: 33.5120, lng: 36.2900, rank: 2 },
   { en: 'Città Universitaria', ar: 'المدينة الجامعية', lat: 33.5120, lng: 36.2850, rank: 2 },
   { en: 'Qasr el-Abed', ar: 'قصر العبد', lat: 33.5035, lng: 36.2930, rank: 2 },
-  { en: 'Marge', ar: 'المرجة', lat: 33.5320, lng: 36.3280, rank: 2 },
+  { en: 'Marge', ar: 'المرجة', lat: 33.5140, lng: 36.2960, rank: 2 },
   { en: 'Abbasid Square', ar: 'ساحة العباسيين', lat: 33.5060, lng: 36.3200, rank: 2 },
   { en: 'Umayyad Square', ar: 'ساحة الأمويين', lat: 33.5118, lng: 36.3030, rank: 2 },
   { en: 'Tahrir Square', ar: 'ساحة التحرير', lat: 33.5080, lng: 36.3050, rank: 2 },
@@ -90,6 +91,30 @@ export const DAMASCUS_PLACES: BeirutPlace[] = [
   { en: 'Faraa Filastin', ar: 'فرع فلسطين', lat: 33.5120, lng: 36.3090, rank: 2 },
   { en: 'Carlton Hotel', ar: 'فندق كارلتون', lat: 33.5145, lng: 36.2925, rank: 2 },
   { en: 'Four Seasons Hotel', ar: 'فندق الفورسيزونز', lat: 33.5120, lng: 36.2910, rank: 2 },
+  { en: 'Sebki', ar: 'السبكي', lat: 33.5197, lng: 36.2887, rank: 2 },
+  { en: 'Suq Bzuriye', ar: 'سوق البزورية', lat: 33.5107, lng: 36.3078, rank: 2 },
+  { en: 'Khan es-Sabun', ar: 'خان الصابون', lat: 33.5114, lng: 36.3072, rank: 2 },
+  { en: 'Khan er-Rez', ar: 'خان الرز', lat: 33.5112, lng: 36.3075, rank: 2 },
+  { en: 'Maryamiye', ar: 'المريمية', lat: 33.5100, lng: 36.3118, rank: 2 },
+  { en: 'Hariqa', ar: 'الحريقة', lat: 33.5099, lng: 36.3035, rank: 2 },
+  { en: 'Halbuni', ar: 'الحلبوني', lat: 33.5115, lng: 36.2980, rank: 2 },
+  { en: 'Tekiye Suleimaniye', ar: 'التكية السليمانية', lat: 33.5122, lng: 36.2914, rank: 2 },
+  { en: 'Victoria Hotel', ar: 'فندق فيكتوريا', lat: 33.5138, lng: 36.2960, rank: 2 },
+  { en: 'Sargon', ar: 'ساركون', lat: 33.5185, lng: 36.3095, rank: 2 },
+  { en: 'Mazbuta', ar: 'المزبطة', lat: 33.5182, lng: 36.2904, rank: 2 },
+  { en: 'Shaalan', ar: 'شارع الشعلان', lat: 33.5182, lng: 36.2904, rank: 2 },
+  { en: 'Abu Nassif', ar: 'أبو نصيف', lat: 33.5107, lng: 36.3140, rank: 2 },
+  { en: 'Qasr el-Azm', ar: 'قصر العظم', lat: 33.5106, lng: 36.3071, rank: 2 },
+  { en: 'Qusur', ar: 'القصور', lat: 33.5180, lng: 36.3090, rank: 2 },
+  { en: 'Baghdad Street', ar: 'شارع بغداد', lat: 33.5095, lng: 36.3270, rank: 2, kind: 'street' },
+  { en: 'Al-Amin Street', ar: 'شارع الأمين', lat: 33.5112, lng: 36.3088, rank: 2, kind: 'street' },
+  { en: 'Salhiyeh Street', ar: 'شارع الصالحية', lat: 33.5152, lng: 36.2938, rank: 2, kind: 'street' },
+  { en: 'Aleppo Road', ar: 'طريق حلب', lat: 33.5225, lng: 36.3125, rank: 2, kind: 'street' },
+  { en: 'Palestine Street', ar: 'شارع فلسطين', lat: 33.5098, lng: 36.3185, rank: 2, kind: 'street' },
+  { en: 'Yarmuk Street', ar: 'شارع اليرموك', lat: 33.4930, lng: 36.3045, rank: 2, kind: 'street' },
+  { en: 'Midan Street', ar: 'شارع الميدان', lat: 33.5045, lng: 36.2990, rank: 2, kind: 'street' },
+  { en: 'Beirut Road', ar: 'طريق بيروت', lat: 33.5060, lng: 36.2700, rank: 2, kind: 'street' },
+  { en: 'Airport Road', ar: 'طريق المطار', lat: 33.5000, lng: 36.3300, rank: 2, kind: 'street' },
   { en: 'Damascus', ar: 'دمشق', lat: 33.5111, lng: 36.3064, rank: 1 },
 ]
 
@@ -160,6 +185,31 @@ const AREA_ALIASES: Array<{ match: string[]; en: string; ar: string }> = [
   { match: ['faraa filastin'], en: 'Faraa Filastin', ar: 'فرع فلسطين' },
   { match: ['carlton'], en: 'Carlton Hotel', ar: 'فندق كارلتون' },
   { match: ['four seasons'], en: 'Four Seasons Hotel', ar: 'فندق الفورسيزونز' },
+  { match: ['sebki', 'parco sebki'], en: 'Sebki', ar: 'السبكي' },
+  { match: ['suq bzuriye', 'bzuriye'], en: 'Suq Bzuriye', ar: 'سوق البزورية' },
+  { match: ['khan es-sabun', 'es-sabun'], en: 'Khan es-Sabun', ar: 'خان الصابون' },
+  { match: ['khan er-rez'], en: 'Khan er-Rez', ar: 'خان الرز' },
+  { match: ['maryamiye', 'mariamiye'], en: 'Maryamiye', ar: 'المريمية' },
+  { match: ['hariqa'], en: 'Hariqa', ar: 'الحريقة' },
+  { match: ['halbuni'], en: 'Halbuni', ar: 'الحلبوني' },
+  { match: ['tekiye suleimaniye', 'tekiye'], en: 'Tekiye Suleimaniye', ar: 'التكية السليمانية' },
+  { match: ['victoria hotel', 'victoria'], en: 'Victoria Hotel', ar: 'فندق فيكتوريا' },
+  { match: ['sargon'], en: 'Sargon', ar: 'ساركون' },
+  { match: ['mazbuta'], en: 'Mazbuta', ar: 'المزبطة' },
+  { match: ['shaalan', 'shalaan'], en: 'Shaalan', ar: 'شارع الشعلان' },
+  { match: ['abu nassif'], en: 'Abu Nassif', ar: 'أبو نصيف' },
+  { match: ['qasr el-azm', 'palazzo azm', 'qasr el azm'], en: 'Qasr el-Azm', ar: 'قصر العظم' },
+  { match: ['qusur'], en: 'Qusur', ar: 'القصور' },
+  { match: ['via baghdad', 'baghdad street'], en: 'Baghdad Street', ar: 'شارع بغداد' },
+  { match: ['via amin', 'al-amin street', 'via el-amin'], en: 'Al-Amin Street', ar: 'شارع الأمين' },
+  { match: ['via salhiye', 'salhiyeh street'], en: 'Salhiyeh Street', ar: 'شارع الصالحية' },
+  { match: ['via aleppo', 'aleppo road'], en: 'Aleppo Road', ar: 'طريق حلب' },
+  { match: ['via palestina', 'palestine street'], en: 'Palestine Street', ar: 'شارع فلسطين' },
+  { match: ['via yarmuk', 'yarmuk street'], en: 'Yarmuk Street', ar: 'شارع اليرموك' },
+  { match: ['via midan', 'midan street'], en: 'Midan Street', ar: 'شارع الميدان' },
+  { match: ['via beirut', 'beirut road'], en: 'Beirut Road', ar: 'طريق بيروت' },
+  { match: ['airport road', 'via aeroporto'], en: 'Airport Road', ar: 'طريق المطار' },
+  { match: ['suq el-hamidiye', 'suq el-hamidiyeh'], en: 'Souq al-Hamidiyeh', ar: 'سوق الحميدية' },
   { match: ['damasco', 'damascus'], en: 'Damascus', ar: 'دمشق' },
 ]
 
@@ -182,7 +232,7 @@ export function placeNamePair(value: string | undefined | null): { en: string; a
       }
     }
   }
-  const direct = BEIRUT_PLACES.find((place) => normalizeLabel(place.en) === normalized || normalizeLabel(place.ar) === normalized)
+  const direct = [...BEIRUT_PLACES, ...DAMASCUS_PLACES].find((place) => normalizeLabel(place.en) === normalized || normalizeLabel(place.ar) === normalized)
   return direct ? { en: direct.en, ar: direct.ar } : null
 }
 

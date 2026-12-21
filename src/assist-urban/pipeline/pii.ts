@@ -9,8 +9,8 @@ const RE_PHONE = /(?:(?:\+\d{1,3}[ .-]?)?(?:\(?\d{2,4}\)?[ .-]?){2,4}\d{2,4})(?!
 const RE_URL = /https?:\/\/\S+|www\.\S+/gi
 const RE_PLATE = /\b[A-Z]{2}[- ]?\d{3}[- ]?[A-Z0-9]{2,3}\b|\b[A-Z]{2}\d{4,6}\b/g
 const RE_HANDLE = /(^|[\s(])@[\w.]{2,30}/g
-const RE_STREET = /\b(\d{1,4}\s*(?:rue|avenue|av\.|boulevard|blvd|via|viale|strada|street|st\.|weg)\s+[\w'-]+(?:\s+[\w'-]+){0,3})/gi
-const RE_STREET_NAME = /\b(?:[Rr]ue|[Aa]venue|[Aa]v\.|[Bb]oulevard|[Bb]lvd|[Vv]ia|[Vv]iale|[Ss]trada|[Ss]treet|[Ss]t\.|[Ww]eg)\s+[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+){0,3}/g
+const RE_STREET = /\b(\d{1,4}[ \t]*(?:rue|avenue|av\.|boulevard|blvd|via|viale|strada|street|st\.|weg)[ \t]+[\w'-]+(?:[ \t]+[\w'-]+){0,3})/gi
+const RE_STREET_NAME = /\b(?:[Rr]ue|[Aa]venue|[Aa]v\.|[Bb]oulevard|[Bb]lvd|[Vv]ia|[Vv]iale|[Ss]trada|[Ss]treet|[Ss]t\.|[Ww]eg)[ \t]+[A-Z][\w'-]+(?:[ \t]+[A-Z][\w'-]+){0,3}/g
 
 const REDACT = '\u2588'
 

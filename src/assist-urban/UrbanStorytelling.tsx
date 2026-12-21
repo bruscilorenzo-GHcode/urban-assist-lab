@@ -23,6 +23,8 @@ import { geocodePlace, geocodePlaceInCity, reverseGeocode } from './geocode'
 import { nearestActiveZone } from './nearest-zone'
 import { spreadMarkerPoints } from './marker-layout'
 import { isBilingualZone, placeLabelForLang, placesForZone, type MapLang } from './map-places'
+import { damascusTopoiForStory } from './book/network'
+import { isChromaticColor, storyAccent } from './story-accent'
 import {
   bboxCenterZoom,
   closeOrthogonalRing,
@@ -199,19 +201,20 @@ function escapeHtml(value: string): string {
   })[character] ?? character)
 }
 
-function storyIcon(story: PublishedStory, palette: StoryPalette | undefined, mapLang: MapLang): L.DivIcon {
+function storyIcon(story: PublishedStory, palette: StoryPalette | undefined, mapLang: MapLang, active = false): L.DivIcon {
   const image = story.media.find((media) => media.kind === 'image')
   const place = placeLabelForLang(story.area, mapLang)
   const label = escapeHtml(place || story.text.split('\n')[0]?.slice(0, 90) || 'story')
   if (image) {
-    const fallback = ARC_COLORS.image
-    const ring = palette && palette.palette.length > 0 ? conicRing(palette.palette) : (palette?.dominant ?? fallback)
-    const dominant = palette?.dominant ?? fallback
+    const accent = storyAccent(story, palette).accent
+    const chromaticPalette = palette?.palette.filter((color) => isChromaticColor(color)) ?? []
+    const ring = chromaticPalette.length > 0 ? conicRing(chromaticPalette) : accent
+    const dominant = chromaticPalette.length > 0 ? palette!.dominant : accent
     return L.divIcon({
-      className: 'au-story-icon au-story-icon-photo',
+      className: `au-story-icon au-story-icon-photo${active ? ' is-selected' : ''}`,
       html: `<span class="au-story-icon-thumb" style="--ring:${ring};--dominant:${dominant}" title="${label}" aria-label="${label}"><img src="/api/media?id=${image.id}" alt=""></span>`,
-      iconSize: [46, 46],
-      iconAnchor: [23, 23],
+      iconSize: [36, 36],
+      iconAnchor: [18, 18],
     })
   }
   const kinds = new Set(story.media.map((entry) => entry.kind))
@@ -219,7 +222,7 @@ function storyIcon(story: PublishedStory, palette: StoryPalette | undefined, map
   const color = ARC_COLORS[kind] ?? ARC_COLORS[story.media[0]?.kind ?? 'text'] ?? '#e66c52'
   const symbol = MEDIA_SYMBOLS[kind] ?? MEDIA_SYMBOLS.text
   return L.divIcon({
-    className: 'au-story-icon',
+    className: `au-story-icon${active ? ' is-selected' : ''}`,
     html: `<span class="au-story-icon-badge" style="--pin:${color}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">${symbol}</svg></span>`,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
@@ -712,10 +715,20 @@ export default function UrbanStorytelling() {
 
   useEffect(() => {
     if (!mapDiv.current || mapRef.current) return
-    const map = L.map(mapDiv.current, { center: zone.center, zoom: zone.zoom, doubleClickZoom: false })
+    const map = L.map(mapDiv.current, {
+      center: zone.center, zoom: zone.zoom, doubleClickZoom: false,
+      zoomSnap: 0.5, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
+      minZoom: Math.max(9, zone.zoom - 2), maxZoom: Math.min(17, zone.zoom + 4),
+    })
+    L.control.scale({ position: 'bottomleft', imperial: false }).addTo(map)
+    if (!map.getPane('auNeural')) {
+      const pane = map.createPane('auNeural')
+      pane.style.zIndex = '605'
+      pane.style.pointerEvents = 'none'
+    }
     if (!map.getPane('auPlaceLabels')) {
       const pane = map.createPane('auPlaceLabels')
-      pane.style.zIndex = '450'
+      pane.style.zIndex = '610'
       pane.style.pointerEvents = 'none'
     }
     if (!map.getPane('auDrawPane')) {
@@ -748,6 +761,8 @@ export default function UrbanStorytelling() {
     const map = mapRef.current
     if (!map) return
     map.invalidateSize()
+    map.setMinZoom(Math.max(9, zone.zoom - 2))
+    map.setMaxZoom(Math.min(17, zone.zoom + 4))
     const ring = zone.geometry ? geometryToLatLngs(zone.geometry) : []
     if (ring.length >= 3) map.fitBounds(L.latLngBounds(ring), { padding: [24, 24] })
     else map.setView(zone.center, zone.zoom)
@@ -757,19 +772,11 @@ export default function UrbanStorytelling() {
     const map = mapRef.current
     if (!map) return
     tileLayerRef.current?.remove()
-    const bilingualBase = isBilingualZone(zone)
-    const layer = L.tileLayer(
-      bilingualBase
-        ? 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'
-        : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      {
-        maxZoom: 19,
-        ...(bilingualBase ? { maxNativeZoom: 16 } : {}),
-        attribution: bilingualBase
-          ? 'Tiles &copy; <a href="https://www.esri.com/">Esri</a> &mdash; Esri, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-      },
-    ).addTo(map)
+    const layer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      detectRetina: true,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    }).addTo(map)
     layer.bringToBack()
     tileLayerRef.current = layer
   }, [zone.id, zone.city])
@@ -782,6 +789,8 @@ export default function UrbanStorytelling() {
     const render = () => {
       layer.clearLayers()
       if (!isBilingualZone(zone)) return
+      const activeStory = detailOpen ? stories.find((story) => story.id === selected && story.dz === zone.id) : null
+      const activeNames = new Set(activeStory && zone.id === 'damasco' ? damascusTopoiForStory(activeStory).map((node) => node.name) : [])
       const zoom = map.getZoom()
       const size = map.getSize()
       const center = map.getSize().divideBy(2)
@@ -792,7 +801,7 @@ export default function UrbanStorytelling() {
           point: map.latLngToContainerPoint([place.lat, place.lng]),
         }))
         .filter((place) => place.point.x > -60 && place.point.y > -40 && place.point.x < size.x + 60 && place.point.y < size.y + 40)
-        .sort((a, b) => a.rank - b.rank || a.point.distanceTo(center) - b.point.distanceTo(center))
+        .sort((a, b) => Number(activeNames.has(b.en)) - Number(activeNames.has(a.en)) || (a.kind === 'street' ? 0.5 : a.rank) - (b.kind === 'street' ? 0.5 : b.rank) || a.point.distanceTo(center) - b.point.distanceTo(center))
       const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
       for (const place of candidates) {
         const shownEn = mapLang === 'en' || mapLang === 'both' ? place.en : ''
@@ -803,9 +812,11 @@ export default function UrbanStorytelling() {
         const x2 = place.point.x + width / 2
         const y1 = place.point.y - height
         const y2 = place.point.y
-        if (placed.some((rect) => x1 < rect.x2 && x2 > rect.x1 && y1 < rect.y2 && y2 > rect.y1)) continue
+        const isActive = activeNames.has(place.en)
+        if (!isActive && placed.some((rect) => x1 < rect.x2 && x2 > rect.x1 && y1 < rect.y2 && y2 > rect.y1)) continue
         placed.push({ x1, y1, x2, y2 })
-        const html = `<div class="au-place-label-inner">${shownEn ? `<span class="en">${escapeHtml(shownEn)}</span>` : ''}${shownAr ? `<span class="ar" lang="ar" dir="rtl">${escapeHtml(shownAr)}</span>` : ''}<span class="au-place-dot"></span></div>`
+        const activeClass = isActive ? ' is-active' : activeNames.size > 0 ? ' is-network-dim' : ''
+        const html = `<div class="au-place-label-inner${place.kind === 'street' ? ' is-street' : ''}${activeClass}">${shownEn ? `<span class="en">${escapeHtml(shownEn)}</span>` : ''}${shownAr ? `<span class="ar" lang="ar" dir="rtl">${escapeHtml(shownAr)}</span>` : ''}<span class="au-place-dot"></span></div>`
         L.marker([place.lat, place.lng], {
           icon: L.divIcon({ className: 'au-place-label', html, iconSize: [0, 0], iconAnchor: [0, 0] }),
           interactive: false,
@@ -823,7 +834,7 @@ export default function UrbanStorytelling() {
       layer.remove()
       if (placeLabelLayerRef.current === layer) placeLabelLayerRef.current = null
     }
-  }, [zone.id, zone.city, mapLang])
+  }, [zone.id, zone.city, mapLang, detailOpen, selected, stories])
 
   useEffect(() => {
     const map = mapRef.current
@@ -946,7 +957,7 @@ export default function UrbanStorytelling() {
         const projected = map.latLngToContainerPoint(latlng)
         return { id: story.id, x: projected.x, y: projected.y, latlng }
       })
-      const spread = spreadMarkerPoints(raw.map((item) => ({ id: item.id, x: item.x, y: item.y })), 48)
+      const spread = spreadMarkerPoints(raw.map((item) => ({ id: item.id, x: item.x, y: item.y })), 42)
       for (let index = 0; index < zoneStories.length; index += 1) {
         const story = zoneStories[index]!
         const item = raw[index]!
@@ -956,7 +967,7 @@ export default function UrbanStorytelling() {
           : map.containerPointToLatLng([pos.x, pos.y])
         const image = story.media.find((entry) => entry.kind === 'image')
         const palette = image ? storyPalettes[image.id] : undefined
-        L.marker(latlng, { icon: storyIcon(story, palette, mapLang) })
+        L.marker(latlng, { icon: storyIcon(story, palette, mapLang, story.id === selected) })
           .addTo(layer)
           .on('click', () => {
             setSelected(story.id)
@@ -971,7 +982,7 @@ export default function UrbanStorytelling() {
       map.off('zoomend', renderMarkers)
       map.off('resize', renderMarkers)
     }
-  }, [zoneStories, zone.center, storyPalettes, mapLang])
+  }, [zoneStories, zone.center, storyPalettes, mapLang, selected])
 
   useEffect(() => {
     const map = mapRef.current
@@ -1795,6 +1806,23 @@ export default function UrbanStorytelling() {
   const openStoryDetail = useCallback((storyId: string) => {
     setSelected(storyId)
     setDetailOpen(true)
+    if (archiveOpen) setArchiveOpen(false)
+  }, [archiveOpen])
+
+  const resetMapView = useCallback(() => {
+    const map = mapRef.current
+    if (!map) return
+    map.setView(zone.center, zone.zoom, { animate: true, duration: 0.35 })
+  }, [zone.center, zone.zoom])
+
+  const closeStoryDetail = useCallback(() => {
+    setDetailOpen(false)
+    setSelected(null)
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        document.querySelector('.au-map-stage')?.scrollIntoView({ behavior: 'auto', block: 'start' })
+      })
+    }
   }, [])
 
   const openArchive = useCallback(() => {
@@ -2023,6 +2051,92 @@ export default function UrbanStorytelling() {
   const selectedStory = zoneStories.find((story) => story.id === selected) ?? null
   const selectedImage = selectedStory?.media.find((media) => media.kind === 'image')
   const selectedPalette = selectedImage ? storyPalettes[selectedImage.id] ?? null : null
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !detailOpen || !selectedStory) return
+    const frame = window.requestAnimationFrame(() => {
+      map.invalidateSize()
+      const anchor = storyPoint(selectedStory, zone.center)
+      const point = map.latLngToContainerPoint(anchor)
+      const size = map.getSize()
+      const margin = 48
+      const visible = point.x >= margin && point.x <= size.x - margin && point.y >= margin && point.y <= size.y - margin
+      if (!visible) map.panTo(anchor, { animate: true, duration: 0.35 })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [detailOpen, selectedStory?.id, zone.center])
+
+  useEffect(() => {
+    if (!detailOpen || !selectedStory) return
+    const frame = window.requestAnimationFrame(() => {
+      const stage = document.querySelector('.au-map-stage')
+      stage?.scrollIntoView({ behavior: 'auto', block: 'start' })
+      window.requestAnimationFrame(() => mapRef.current?.invalidateSize())
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [detailOpen, selectedStory?.id])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !detailOpen || !selectedStory || zone.id !== 'damasco') return
+    const nodes = damascusTopoiForStory(selectedStory)
+    if (nodes.length === 0) return
+    const anchor = storyPoint(selectedStory, zone.center)
+    const color = storyAccent(selectedStory, selectedPalette).accent
+    const layer = L.layerGroup().addTo(map)
+    const distanceKm = (a: [number, number], b: [number, number]) => {
+      const toRad = (value: number) => (value * Math.PI) / 180
+      const dLat = toRad(b[0] - a[0])
+      const dLng = toRad(b[1] - a[1])
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLng / 2) ** 2
+      return 2 * 6371 * Math.asin(Math.sqrt(h))
+    }
+    const links: Array<{ a: [number, number]; b: [number, number]; mesh: boolean }> = []
+    for (const node of nodes) {
+      if (distanceKm(anchor, [node.lat, node.lng]) > 0.06) links.push({ a: anchor, b: [node.lat, node.lng], mesh: false })
+    }
+    const edges = new Set<string>()
+    nodes.forEach((node, index) => {
+      let best: { other: typeof node; km: number } | null = null
+      nodes.forEach((other, otherIndex) => {
+        if (otherIndex === index) return
+        const km = distanceKm([node.lat, node.lng], [other.lat, other.lng])
+        if (km > 0.06 && km <= 4.2 && (!best || km < best.km)) best = { other, km }
+      })
+      if (!best) return
+      const pair = best as { other: typeof node; km: number }
+      const key = [node.name, pair.other.name].sort().join('|')
+      if (edges.has(key)) return
+      edges.add(key)
+      links.push({ a: [node.lat, node.lng], b: [pair.other.lat, pair.other.lng], mesh: true })
+    })
+    for (const link of links) {
+      L.polyline([link.a, link.b], {
+        className: `au-neural-link${link.mesh ? ' is-mesh' : ''}`,
+        pane: 'auNeural',
+        color,
+        weight: link.mesh ? 1.3 : 2.3,
+        opacity: link.mesh ? 0.55 : 0.92,
+        interactive: false,
+      }).addTo(layer)
+    }
+    L.circleMarker(anchor, {
+      radius: 9, className: 'au-neural-hub', pane: 'auNeural', color: '#fbfaf6', weight: 2,
+      fillColor: color, fillOpacity: 0.95, interactive: false,
+    }).addTo(layer)
+    for (const node of nodes) {
+      L.circleMarker([node.lat, node.lng], {
+        radius: node.context ? 4.5 : 6,
+        className: `au-neural-node${node.context ? ' is-context' : ''}`,
+        pane: 'auNeural',
+        color: '#fbfaf6', weight: 1.5,
+        fillColor: color, fillOpacity: node.context ? 0.62 : 0.95,
+        interactive: false,
+      }).addTo(layer)
+    }
+    return () => { layer.remove() }
+  }, [detailOpen, selectedStory, selectedPalette, zone.id, zone.center])
   const draftError = zoneError
   const shareSearch = serializeUrlParams({
     dz: zone.id,
@@ -2388,23 +2502,26 @@ export default function UrbanStorytelling() {
           <div className="au-card au-map-card" id="au-map">
             <div className="au-wall-head">
               <h2>{t.mapTitle}</h2>
-              <div className="au-map-lang" role="group" aria-label={t.mapLanguageLabel} data-testid="map-language">
-                <span className="au-media-label">{t.mapLanguageLabel}</span>
-                {(['en', 'ar', 'both'] as MapLang[]).map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    className={`au-chip${mapLang === code ? ' on' : ''}`}
-                    aria-pressed={mapLang === code}
-                    data-testid={`map-lang-${code}`}
-                    onClick={() => {
-                      setMapLang(code)
-                      try { window.localStorage.setItem('assist-urban.map-lang.v1', code) } catch { /* ignore */ }
-                    }}
-                  >
-                    {code === 'en' ? t.mapLanguageEn : code === 'ar' ? t.mapLanguageAr : t.mapLanguageBoth}
-                  </button>
-                ))}
+              <div className="au-map-head-tools">
+                <button type="button" className="au-chip" data-testid="map-reset" onClick={resetMapView}>{t.mapResetView}</button>
+                <div className="au-map-lang" role="group" aria-label={t.mapLanguageLabel} data-testid="map-language">
+                  <span className="au-media-label">{t.mapLanguageLabel}</span>
+                  {(['en', 'ar', 'both'] as MapLang[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      className={`au-chip${mapLang === code ? ' on' : ''}`}
+                      aria-pressed={mapLang === code}
+                      data-testid={`map-lang-${code}`}
+                      onClick={() => {
+                        setMapLang(code)
+                        try { window.localStorage.setItem('assist-urban.map-lang.v1', code) } catch { /* ignore */ }
+                      }}
+                    >
+                      {code === 'en' ? t.mapLanguageEn : code === 'ar' ? t.mapLanguageAr : t.mapLanguageBoth}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             {drawMode !== 'off' && (
@@ -2424,20 +2541,39 @@ export default function UrbanStorytelling() {
                 {drawError && <p className="au-error" data-testid="zone-draw-error">{drawError}</p>}
               </div>
             )}
-            <div className="au-map-wrap">
-              <div ref={mapDiv} className="au-map" />
-              {drawMode !== 'off' && (
-                <div className="au-draw-hud" data-testid="zone-draw-hud">
-                  <span className="au-draw-hud-title">
-                    {drawMode === 'rect' ? t.zoneDrawRectHint : t.zoneDrawPolyHint}
-                  </span>
-                  <span className="au-draw-hud-points">{t.zoneDrawPoints(drawVertices.length)}</span>
-                  <div className="au-draw-hud-actions">
-                    <button type="button" className="au-submit" data-testid="zone-draw-close-hud" onClick={finishDrawing}>{t.zoneDrawClose}</button>
-                    <button type="button" className="au-chip" data-testid="zone-draw-exit-hud" onClick={cancelDrawing}>{t.zoneDrawExit}</button>
-                  </div>
-                  {drawError && <span className="au-error">{drawError}</span>}
-                  <span className="au-draw-hud-keys">{t.zoneDrawKeysHint}</span>
+            <div className={`au-map-stage${detailOpen && selectedStory ? ' has-reader' : ''}`}>
+              <div className="au-map-column">
+                <div className="au-map-wrap">
+                  <div ref={mapDiv} className="au-map" />
+                  {drawMode !== 'off' && (
+                    <div className="au-draw-hud" data-testid="zone-draw-hud">
+                      <span className="au-draw-hud-title">
+                        {drawMode === 'rect' ? t.zoneDrawRectHint : t.zoneDrawPolyHint}
+                      </span>
+                      <span className="au-draw-hud-points">{t.zoneDrawPoints(drawVertices.length)}</span>
+                      <div className="au-draw-hud-actions">
+                        <button type="button" className="au-submit" data-testid="zone-draw-close-hud" onClick={finishDrawing}>{t.zoneDrawClose}</button>
+                        <button type="button" className="au-chip" data-testid="zone-draw-exit-hud" onClick={cancelDrawing}>{t.zoneDrawExit}</button>
+                      </div>
+                      {drawError && <span className="au-error">{drawError}</span>}
+                      <span className="au-draw-hud-keys">{t.zoneDrawKeysHint}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {detailOpen && selectedStory && (
+                <div className="au-reader-column" data-testid="reader-panel">
+                  <StoryDetailDialog
+                    key={selectedStory.id}
+                    story={selectedStory}
+                    t={t}
+                    ui={ui}
+                    palette={selectedPalette}
+                    canDelete={Boolean(myStories[selectedStory.id]) || isCurator}
+                    deleting={deletingId === selectedStory.id}
+                    onDelete={() => void deleteStory(selectedStory)}
+                    onClose={closeStoryDetail}
+                  />
                 </div>
               )}
             </div>
@@ -2863,20 +2999,6 @@ export default function UrbanStorytelling() {
         </div>
       </section>
 
-      {detailOpen && selectedStory && (
-        <StoryDetailDialog
-          key={selectedStory.id}
-          story={selectedStory}
-          t={t}
-          ui={ui}
-          palette={selectedPalette}
-          canDelete={Boolean(myStories[selectedStory.id]) || isCurator}
-          deleting={deletingId === selectedStory.id}
-          onDelete={() => void deleteStory(selectedStory)}
-          onClose={() => setDetailOpen(false)}
-        />
-      )}
-
       {archiveOpen && (
         <div className="au-archive-page" data-testid="archive-page">
           <div className="au-archive-inner">
@@ -2911,6 +3033,17 @@ export default function UrbanStorytelling() {
 
       <footer className="au-foot">
         <span>{t.privacy}</span>
+        {zone.id === 'damasco' && (
+          <a
+            className="au-foot-publisher"
+            data-testid="publisher-link"
+            href="https://www.paesiedizioni.it"
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t.damascoPublisherLink}
+          </a>
+        )}
         <span>{t.footRight}</span>
         <span className="au-foot-tools">
           <VersionBadge t={t} />
